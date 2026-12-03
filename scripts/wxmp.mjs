@@ -5,14 +5,16 @@ import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, statSync, readdirSync, rmSync, renameSync, copyFileSync, openSync, writeSync, closeSync } from "node:fs";
 import { gzipSync } from "node:zlib";
-import { join, dirname, basename, relative } from "node:path";
+import { join, dirname, basename, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { openStore, HOME, ARTICLE_TIME, TRACKED, absPath, relPath } from "./lib/store.mjs";
 import { runWeread, isFatal, WereadError, accountIdFromUrl, accountOfReview, ACCOUNT_ID, wereadRoot, wereadVersion, wereadCli, wereadSource, EMBEDDED_FROM } from "./lib/weread.mjs";
 import { jsContentFragment, fragmentToMarkdown, markdownTextLength, libraryBlobPath, readMaybeGz } from "./lib/extract.mjs";
 import { markdownInfo } from "./lib/markdown.mjs";
 import { bj, bjIso, toBjIso, parseDate, safeName, ridTag, pad, clip, sleep } from "./lib/util.mjs";
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.1.1";
+const SKILL_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 const HELP = `wxmp ${VERSION} — 公众号搜索 / 追踪 / 下载（经微信读书，只读）
 数据目录: ${HOME}   (环境变量 WXMP_HOME 可改)
@@ -1016,7 +1018,9 @@ async function cmdFetch(store, urls, o) {
       // from PowerShell, leaving only ?__biz=….
       if (/[?&]__biz=/.test(url) && !/[?&]sn=/.test(url)) {
         bad += 1;
-        out(`跳过（链接不完整，缺 &mid=…&sn=… 部分）：${url}\n  在 PowerShell 里用 wxmp.cmd 时，链接里第一个 & 之后的部分会被截掉：改用 node scripts/wxmp.mjs fetch "链接"，或在 cmd 里运行。`);
+        // On the portable Node there may be no `node` on the PATH, so the hint names runtime\node.exe.
+        const node = onBundledNode() ? ".\\runtime\\node.exe scripts\\wxmp.mjs" : "node scripts/wxmp.mjs";
+        out(`跳过（链接不完整，缺 &mid=…&sn=… 部分）：${url}\n  在 PowerShell 里用 wxmp.cmd 时，链接里第一个 & 之后的部分会被截掉：改用 ${node} fetch "链接"，或在 cmd 里运行。`);
         continue;
       }
       if (i > 0 && Number(o.delay ?? 8) > 0) await sleep(1500);
@@ -1388,6 +1392,18 @@ function cmdLogin() {
 }
 
 // ───────────────────────── doctor ─────────────────────────
+/** True when wxmp runs on the portable Node of the -with-node-win-x64 release package (runtime/). */
+function onBundledNode() {
+  const runtime = resolve(SKILL_DIR, "runtime") + sep;
+  const exe = resolve(process.execPath);
+  return process.platform === "win32" ? exe.toLowerCase().startsWith(runtime.toLowerCase()) : exe.startsWith(runtime);
+}
+
+/** Which Node runs wxmp, for doctor. */
+function nodeSource() {
+  return onBundledNode() ? `随附的便携版（${relative(SKILL_DIR, process.execPath)}）` : resolve(process.execPath);
+}
+
 async function cmdDoctor() {
   let ok = true;
   const line = (good, label, detail) => {
@@ -1395,7 +1411,7 @@ async function cmdDoctor() {
     if (!good) ok = false;
   };
   const [maj, min] = process.versions.node.split(".").map(Number);
-  line(maj > 22 || (maj === 22 && min >= 13), "Node.js", `${process.version}（需要 ≥ 22.13）`);
+  line(maj > 22 || (maj === 22 && min >= 13), "Node.js", `${process.version}（需要 ≥ 22.13）  ${nodeSource()}`);
   try {
     const source = wereadSource();
     if (source === "test") line(true, "微信读书客户端", `使用 WXMP_WEREAD_CLI=${wereadCli()}`);
@@ -1642,7 +1658,7 @@ async function main() {
   // node:sqlite (the data store) arrived in Node 22.5 and lost its flag in 22.13.
   const [maj, min] = process.versions.node.split(".").map(Number);
   if (maj < 22 || (maj === 22 && min < 13)) {
-    console.error(`wxmp 需要 Node.js 22.13 或更高，当前是 ${process.version}。到 https://nodejs.org 安装新版后再运行。`);
+    console.error(`wxmp 需要 Node.js 22.13 或更高，当前是 ${process.version}。到 https://nodejs.org 安装新版后再运行；Windows 也可以改用随附 Node 的发布包（文件名以 -with-node-win-x64.zip 结尾），不用安装。`);
     process.exit(1);
   }
   if (!Object.hasOwn(commands, cmd) && !["doctor", "login"].includes(cmd)) throw new UsageError(`未知命令：${cmd}（运行 help 查看可用命令）`);

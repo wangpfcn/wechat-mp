@@ -1,6 +1,6 @@
 {
   "name": "wechat-mp-skill",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Search, track and download WeChat Official Account articles through WeRead (read-only), with a local SQLite store.",
   "author": "Pengfei Wang",
   "private": true,
