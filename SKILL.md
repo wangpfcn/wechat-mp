@@ -2,9 +2,9 @@
 name: wechat-mp
 description: Use when 要搜索微信公众号或公众号文章、追踪一批公众号的新文章、把公众号文章正文（含图片）下载成本地 Markdown、按链接抓一篇公众号文章，或查看、导出已存的公众号文章清单（WeChat Official Account search / tracking / download）。用自带的客户端访问微信读书（只读，不用另装别的工具）；正文和图片从文章正文区域提取，文章列表按群发翻页不漏文，自带本地 SQLite 去重。微信读书的书架、划线、笔记不在本 skill 范围内。
 license: MIT
-compatibility: 只需要 Node.js ≥ 22.13，其余组件都随 skill 自带，复制过来就能用，不用安装任何东西；第一次使用由用户运行 wxmp login 用微信扫码登录微信读书；遇到人机验证时要用手机上的微信读书 App。不需要 API Key。Windows / macOS / Linux。
+compatibility: 只需要 Node.js ≥ 22.13（Windows 用随附便携 Node 的发布包时连 Node 也不用装），其余组件都随 skill 自带，复制过来就能用，不用安装任何东西；第一次使用由用户运行 wxmp login 用微信扫码登录微信读书；遇到人机验证时要用手机上的微信读书 App。不需要 API Key。Windows / macOS / Linux。
 metadata:
-  version: "0.1.0"
+  version: "0.1.1"
   author: "Pengfei Wang"
 ---
 
@@ -18,11 +18,15 @@ metadata:
 node --no-warnings <本 skill 目录>/scripts/wxmp.mjs <命令> [...]
 ```
 
-`<本 skill 目录>` 就是加载本 skill 时显示的 Base directory。
+`<本 skill 目录>` 就是加载本 skill 时显示的 Base directory。Windows 上如果 `<本 skill 目录>\runtime\node.exe` 存在（随附便携 Node 的发布包），用它代替 `node`，这台电脑可能根本没装 Node：
+
+```powershell
+& "<本 skill 目录>\runtime\node.exe" --no-warnings "<本 skill 目录>\scripts\wxmp.mjs" <命令> [...]
+```
 
 ## 第一步：检查环境
 
-用户需要准备的只有：Node.js ≥ 22.13、一个微信账号（扫码登录微信读书），以及手机上的微信读书 App（人机验证时用）。正文转换、二维码显示等组件都随 skill 自带（在 `scripts/vendor/`），不用运行任何安装命令；也不需要 API Key、公众号后台账号或微信读书会员。用 weread-omni 登录过的，登录状态是通用的，不用重新扫码。
+用户需要准备的只有：Node.js ≥ 22.13（Windows 用随附便携 Node 的发布包时不用装）、一个微信账号（扫码登录微信读书），以及手机上的微信读书 App（人机验证时用）。正文转换、二维码显示等组件都随 skill 自带（在 `scripts/vendor/`），不用运行任何安装命令；也不需要 API Key、公众号后台账号或微信读书会员。用 weread-omni 登录过的，登录状态是通用的，不用重新扫码。
 
 ```bash
 wxmp doctor
@@ -33,7 +37,7 @@ wxmp doctor
 - **正文转换不完整**：skill 文件夹没有复制全（`scripts/vendor/` 缺了文件），重新复制整个 `wechat-mp` 文件夹。
 - **没登录或登录失效**：请用户在**自己的终端**里、skill 目录下运行 `./wxmp login`（Windows PowerShell：`.\wxmp.cmd login`；cmd：`wxmp.cmd login`），用微信扫二维码。二维码要在真实终端里显示，不要替用户发起登录。
 - **`-2041` 人机验证**：请用户用手机打开微信读书 App 随便搜一下，完成验证。
-- **没有 Node 或 Node 太旧**（`node --version` 报错或低于 22.13，`wxmp` 也会提示）：请用户装 22.13 或更高的 LTS 版。Windows：PowerShell 里运行 `winget install OpenJS.NodeJS.LTS`，或到 https://nodejs.org/zh-cn/download 下载 `.msi` 安装包；macOS：`brew install node`，或下载 `.pkg` 安装包；Linux：发行版自带的往往太旧，用 nodejs.org 下载页给出的 nvm 命令装，再 `nvm install --lts`。国内下载慢可以用镜像 https://npmmirror.com/mirrors/node/ 。装完要重新打开终端。详见 README 的“安装 Node.js”一节。
+- **没有 Node 或 Node 太旧**（`node --version` 报错或低于 22.13，`wxmp` 也会提示）：请用户装 22.13 或更高的 LTS 版。Windows：PowerShell 里运行 `winget install OpenJS.NodeJS.LTS`，或到 https://nodejs.org/zh-cn/download 下载 `.msi` 安装包；macOS：`brew install node`，或下载 `.pkg` 安装包；Linux：发行版自带的往往太旧，用 nodejs.org 下载页给出的 nvm 命令装，再 `nvm install --lts`。国内下载慢可以用镜像 https://npmmirror.com/mirrors/node/ 。装完要重新打开终端。Windows 上不想装或不能装（比如没有管理员权限）的，改用随附便携 Node 的发布包（文件名以 `-with-node-win-x64.zip` 结尾），用它解压出的 `wechat-mp` 文件夹整个替换现在的即可，数据和登录不受影响。详见 README 的“安装 Node.js”一节。
 
 ## 命令
 

@@ -13,7 +13,7 @@
 
 | 必需 | 说明 |
 |---|---|
-| Node.js ≥ 22.13 | 唯一要装的软件，装法见下文“安装 Node.js”。数据存在 Node 自带的 SQLite 里，不用另装数据库 |
+| Node.js ≥ 22.13 | 唯一要装的软件，装法见下文“安装 Node.js”；Windows 用随附便携 Node 的发布包时也不用装。数据存在 Node 自带的 SQLite 里，不用另装数据库 |
 | 微信账号 | `wxmp login` 在终端显示二维码，用手机微信扫码登录微信读书。不需要会员：公众号文章免费，付费文章只能拿到试读部分 |
 | 手机上的微信读书 App | 新设备第一次搜索常会触发人机验证（`-2041`），要在 App 里随便搜一下完成验证。没用过微信读书的，建议先在 App 里用微信登录一次 |
 | 网络 | 能访问微信读书和公众号文章页（`mp.weixin.qq.com`）；加 `--images` 下载图片时还要访问微信图片 CDN（`mmbiz.qpic.cn`） |
@@ -23,6 +23,8 @@
 **不需要**：公众号后台账号、任何 API Key、Python、浏览器。Claude Code 等支持 skill 的 AI 助手是可选的，命令行可以单独用。
 
 ## 安装 Node.js
+
+**Windows 不想装 Node（或者没有管理员权限）**：下载文件名以 `-with-node-win-x64.zip` 结尾的发布包，例如 `wechat-mp-v0.1.1-with-node-win-x64.zip`。它的 `runtime\` 文件夹里带了 Node.js 官方发布的 `node.exe`，`wxmp.cmd` 会直接用它，解压就能用，本节其余内容都可以跳过。这个包约 35 MB，解压后约 90 MB，比普通包大的部分都是 Node。`runtime\README.md` 写着带的是哪个版本、从哪里下载、sha256 是多少。以后电脑上装了 Node，删掉 `runtime` 文件夹，wxmp 就改用系统里的 Node。macOS / Linux 没有这样的包。
 
 wxmp 只需要 Node.js 22.13 或更高（装 LTS 长期支持版即可），这是唯一要装的东西。先在终端里看看有没有、版本够不够：
 
@@ -44,7 +46,7 @@ wxmp 只用 Node.js 本身，不用 npm 装任何包。还没装 Node 就运行 
 
 ## 安装
 
-1. **Node.js ≥ 22.13**：见上一节。版本不够时 wxmp 会直接提示。
+1. **Node.js ≥ 22.13**：见上一节。版本不够时 wxmp 会直接提示。用随附 Node 的 Windows 包可以跳过这一步。
 2. **放置 skill：** 把本仓库放到 AI 助手的 skills 目录，文件夹名用 `wechat-mp`，例如 Claude Code 是 `~/.claude/skills/wechat-mp`（没有 `skills` 文件夹的话 `git clone` 会自动建）：
 
    ```bash
@@ -75,10 +77,10 @@ wxmp 只用 Node.js 本身，不用 npm 装任何包。还没装 Node 就运行 
 
 ## 在终端里直接用 `wxmp`
 
-- **Windows PowerShell**：`& "$env:USERPROFILE\.claude\skills\wechat-mp\wxmp.cmd" status`，在这个文件夹里就是 `.\wxmp.cmd status`。**命令里有文章链接时改用 `node scripts\wxmp.mjs`**，例如 `node scripts\wxmp.mjs fetch "链接"`：PowerShell 调用 `.cmd` 时会经过 cmd.exe，链接里 `&` 之后的部分会被截掉（`fetch` 发现链接不完整会提示）。
+- **Windows PowerShell**：`& "$env:USERPROFILE\.claude\skills\wechat-mp\wxmp.cmd" status`，在这个文件夹里就是 `.\wxmp.cmd status`。**命令里有文章链接时改用 `node scripts\wxmp.mjs`**，例如 `node scripts\wxmp.mjs fetch "链接"`：PowerShell 调用 `.cmd` 时会经过 cmd.exe，链接里 `&` 之后的部分会被截掉（`fetch` 发现链接不完整会提示）。随附 Node 的包没有装 Node，把这里的 `node` 换成 `.\runtime\node.exe`，例如 `.\runtime\node.exe scripts\wxmp.mjs fetch "链接"`。
 - **Windows cmd**：`%USERPROFILE%\.claude\skills\wechat-mp\wxmp.cmd status`；链接要加双引号。想直接敲 `wxmp`，把这个目录加进 PATH。
 - **macOS / Linux**：`ln -s ~/.claude/skills/wechat-mp/wxmp ~/.local/bin/wxmp`（`~/.local/bin` 要在 PATH 里；启动脚本会顺着软链接找到 skill 目录）。
-- 任何系统都可以直接 `node --no-warnings <skill 目录>/scripts/wxmp.mjs <命令>`。
+- 任何系统都可以直接 `node --no-warnings <skill 目录>/scripts/wxmp.mjs <命令>`（随附 Node 的 Windows 包：`<skill 目录>\runtime\node.exe --no-warnings <skill 目录>\scripts\wxmp.mjs <命令>`）。
 
 ## 常用命令
 
@@ -160,9 +162,19 @@ npm test          # 等同于 node --no-warnings --test "tests/*.test.mjs"
 
 已测试环境：Windows 11、Node 24。macOS / Linux 只用到了跨平台的 Node API，但还没有实机测试。
 
+打包发布（只打包要发布的文件；发现数据库、文章目录、本机路径或真实号 ID 会拒绝打包）：
+
+```bash
+node scripts/package-release.mjs [输出目录]                       # wechat-mp-v<版本>.zip
+node scripts/package-release.mjs [输出目录] --with-node win-x64   # wechat-mp-v<版本>-with-node-win-x64.zip，带便携 Node
+```
+
+`--with-node` 会下载 Node.js 的 Windows 压缩包，先按同一版本的 `SHASUMS256.txt` 核对 sha256，对不上就停下；然后原样取出 `node.exe` 和 `LICENSE` 放进 `runtime\`，再写一份 `runtime\README.md`。默认带的是运行打包脚本的 Node 那个大版本里最新的 LTS 版（从官方的版本列表 `index.json` 里选），也可以用 `--node-version 24.23.0` 指定。默认从 `https://nodejs.org/dist` 下载，国内可以加 `--node-mirror https://npmmirror.com/mirrors/node`。也支持 `win-arm64`。`runtime/` 已写进 `.gitignore`，不会提交到仓库。
+
 ## 致谢与许可
 
 - 作者：Pengfei Wang。以 MIT 许可发布，见 [LICENSE](LICENSE)。
 - 登录、令牌刷新和请求层取自 [weread-omni](https://github.com/teng-lin/weread-omni) 0.1.2（Teng Lin，MIT），放在 `scripts/vendor/weread-omni/`（只去掉了每个文件末尾的 sourceMappingURL 注释行，见该目录的 README），许可证在同一目录；读原文页的链接校验和跳转处理也参照了它。
 - 随附的第三方组件（放在 `scripts/vendor/`，各自的许可证在对应目录，来源和版本见 [scripts/vendor/README.md](scripts/vendor/README.md)）：[turndown](https://github.com/mixmark-io/turndown) 7.2.5 和 [turndown-plugin-gfm](https://github.com/mixmark-io/turndown-plugin-gfm) 1.0.2（MIT）、turndown 用的 HTML 解析器 [domino](https://github.com/mixmark-io/domino) 2.2.0（BSD-2-Clause）、[qrcode-terminal](https://github.com/gtanner/qrcode-terminal) 0.12.0（Apache-2.0）。
+- 随附 Node 的 Windows 包：`runtime\node.exe` 是 [Node.js](https://nodejs.org) 官方发布的程序，原样未改；Node.js 及其组件的许可证见同目录的 `LICENSE`。
 - 与微信、微信读书、腾讯无关。
