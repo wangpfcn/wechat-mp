@@ -397,7 +397,7 @@ test("the network is down altogether: looked at every half minute, and on with i
     });
     assert.equal(r.code, 0, r.all);
     assert.deepEqual(pauses(r.out), ["1", "3", "1"], "a pause ends by itself too, and what went well starts the count again");
-    assert.equal(r.out.match(/网络恢复了（等了约 \d 分钟），接着下/g).length, 2, r.out);
+    assert.equal(r.out.match(/网络恢复了，接着下/g).length, 2, r.out);
     assert.deepEqual(t.count(), { ok: 5 });
   } finally {
     await t.done();

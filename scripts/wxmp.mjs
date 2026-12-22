@@ -847,7 +847,7 @@ async function downloadMany(store, rows, { images, limit, delay, force = false, 
         await sleep(Math.min(MINUTE / 2, (minutes - spent()) * MINUTE));
         up = await networkUp();
       }
-      if (up) out(`      网络恢复了（等了约 ${Math.ceil(spent())} 分钟），接着下`);
+      if (up) out("      网络恢复了，接着下");
       waited += spent();
       return (rested = true);
     }
