@@ -6,7 +6,7 @@
 //   search books <keyword> --scope <2|4> --count <n> [--max-idx <n>]
 //   public-accounts articles <accountId> --count <n> [--offset <n>]
 //   public-accounts resolve-article <url>
-//   public-accounts read-article <url> [--review-id <id>] [--pay-type <n>]
+//   public-accounts read-article <url> [--review-id <id>] [--pay-type <n>] [--as eink|wechat|chrome] [--form json|page]
 //   review single <reviewId>
 // Results go to stdout as one JSON document; a failure is one JSON line on stderr and exit code 1.
 // Every command is a read. Tests: WXMP_WEREAD_API and WXMP_WEREAD_ARTICLE_ORIGIN replace the hosts.
@@ -15,7 +15,7 @@ import { setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import { AuthError, TransportError, WeReadApiError } from "../../vendor/weread-omni/errors.js";
 import { redact, stripErrorPrefix } from "../../vendor/weread-omni/redact.js";
 import { login, openClient } from "./api.mjs";
-import { readArticlePage, sourceUrl, SourceFailure } from "./article.mjs";
+import { IDENTITIES, readArticlePage, sourceUrl, SourceFailure } from "./article.mjs";
 
 /** The weread-omni release the request layer was taken from. */
 const EMBEDDED_FROM = "0.1.2";
@@ -119,32 +119,24 @@ async function run(argv, env) {
   }
   if (c1 === "public-accounts" && c2 === "read-article") {
     // The link is checked before anything is sent anywhere.
-    let link = sourceUrl(need(c3, "article URL")).href;
-    let payType = wholeNumber(options, "pay-type", undefined);
-    const api = open();
-    let reviewId = options["review-id"];
-    let title = null;
-    let accountName = null;
-    let publishedAt = null;
-    if (!reviewId) {
-      // Called with a bare link: look the article up first (two requests the caller can save by
-      // passing --review-id and --pay-type when it already has them).
-      reviewId = (await api.resolveArticle(link)).reviewId;
-      const mp = (await api.reviewSingle(reviewId))?.review?.mpInfo ?? {};
-      title = mp.title ?? null;
-      accountName = mp.mp_name ?? null;
-      payType = typeof mp.payType === "number" ? mp.payType : payType;
-      publishedAt = Number(mp.time) > 0 ? new Date(Number(mp.time) * 1000).toISOString() : null;
-      if (typeof mp.doc_url === "string" && mp.doc_url) link = mp.doc_url;
-    }
-    const page = await readArticlePage(api, link, { payType, env });
+    const link = sourceUrl(need(c3, "article URL")).href;
+    const payType = wholeNumber(options, "pay-type", undefined);
+    const as = options.as ?? "eink";
+    if (!Object.hasOwn(IDENTITIES, as)) throw new UsageError(`--as must be one of ${Object.keys(IDENTITIES).join(", ")}`);
+    const form = options.form ?? "json";
+    if (!["json", "page"].includes(form)) throw new UsageError("--form must be json or page");
+    // Only a paid article needs WeRead (was it bought?). Any other page is one request to the article
+    // host, made without the login even being opened; title, account and time come from the page.
+    const page = await readArticlePage({ paidContent: (url) => open().paidContent(url) }, link, { payType, env, as, form });
+    const { title = null, accountName = null, longUrl = null, publishedAt } = page.info;
     const now = new Date().toISOString();
     return {
-      reviewId,
+      reviewId: options["review-id"] ?? null,
       title,
       accountName,
       sourceUrl: page.sourceUrl,
-      publishedAt,
+      longUrl,
+      publishedAt: publishedAt ? new Date(publishedAt * 1000).toISOString() : null,
       readAt: now,
       fetchedAt: now,
       cachedAt: null,

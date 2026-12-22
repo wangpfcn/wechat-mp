@@ -10,7 +10,6 @@
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { sandbox } from "./helpers.mjs";
 
 const first = Number(process.argv[2] ?? 1);
@@ -61,14 +60,11 @@ for (let seed = first; seed < first + seeds; seed++) {
   const dir = mkdtempSync(join(tmpdir(), "wxmp-fuzz-"));
   const w1 = join(dir, "first.json");
   const w2 = join(dir, "later.json");
-  // the html fixtures are looked up next to the world file's folder: keep the worlds in tests/fixtures
-  const fixtures = new URL("./fixtures/", import.meta.url);
-  const p1 = new URL(`fuzz-${process.pid}-${seed}-a.json`, fixtures);
-  const p2 = new URL(`fuzz-${process.pid}-${seed}-b.json`, fixtures);
-  writeFileSync(p1, JSON.stringify(w.first));
-  writeFileSync(p2, JSON.stringify(w.later));
-  const S = sandbox({ WXMP_MOCK_WORLD: fileURLToPath(p1) });
-  const world2 = { WXMP_MOCK_WORLD: fileURLToPath(p2) };
+  // This check only syncs metadata. Keep its temporary worlds outside the release tree.
+  writeFileSync(w1, JSON.stringify(w.first));
+  writeFileSync(w2, JSON.stringify(w.later));
+  const S = sandbox({ WXMP_MOCK_WORLD: w1 });
+  const world2 = { WXMP_MOCK_WORLD: w2 };
   let problem;
   let runs = 0;
   try {
@@ -98,8 +94,6 @@ for (let seed = first; seed < first + seeds; seed++) {
   } finally {
     S.cleanup();
     rmSync(dir, { recursive: true, force: true });
-    rmSync(p1, { force: true });
-    rmSync(p2, { force: true });
   }
 }
 console.log(`\n${seeds} seeds, ${failures} failed, ${requests} list requests, ${Math.round((Date.now() - started) / 1000)} s`);
