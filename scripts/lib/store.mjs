@@ -198,6 +198,11 @@ class Store {
     return this.db.prepare("select * from articles where review_id=?").get(reviewId);
   }
 
+  /** The article a short link belongs to: the last 22 characters of its ID are the link's token. */
+  articleByShortLink(shortUrl) {
+    return this.db.prepare("select * from articles where substr(review_id, -23) = ?").get(`_${shortUrl.split("/").at(-1).replaceAll("_", "~")}`);
+  }
+
   /**
    * Insert when new; otherwise fill in fields that were missing. Returns true when the article is
    * new to us, or — for a listing row (listTime given) — new to the listing (first seen via search).

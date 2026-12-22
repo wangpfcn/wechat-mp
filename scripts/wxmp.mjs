@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // wxmp — search, track and download WeChat Official Account articles through WeRead (read-only).
 // Usage: node wxmp.mjs <command> [...]   (run `node wxmp.mjs help`)
-import { articleLinks } from "./lib/links.mjs";
+import { articleLinks, reviewIdOf } from "./lib/links.mjs";
 import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, statSync, readdirSync, rmSync, renameSync, copyFileSync, openSync, writeSync, closeSync } from "node:fs";
@@ -14,7 +14,7 @@ import { jsContentFragment, fragmentToMarkdown, markdownTextLength, libraryBlobP
 import { markdownInfo } from "./lib/markdown.mjs";
 import { bj, bjIso, toBjIso, parseDate, safeName, ridTag, pad, clip, sleep } from "./lib/util.mjs";
 
-export const VERSION = "0.1.2";
+export const VERSION = "0.1.3";
 const SKILL_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 const HELP = `wxmp ${VERSION} — 公众号搜索 / 追踪 / 下载（经微信读书，只读）
@@ -24,17 +24,18 @@ const HELP = `wxmp ${VERSION} — 公众号搜索 / 追踪 / 下载（经微信�
   doctor                                          检查环境：Node、微信读书登录、正文转换、数据目录
   search account <关键词> [--refresh] [--top N] [--max-idx N]
                                                   搜公众号（30 天内同词第一页走缓存）
-  --resolve-links  搜文章、sync、list、export 时联网补齐长链接，每篇缺失的文章多一次请求
   search article <关键词> [--max-idx N] [--top N] 搜文章（返回标题、摘要，无发布时间）
   watch add <号ID|文章链接> [--name 名称]          加入关注（本地，不在微信读书订阅）
   watch rm <号ID> | watch ls
   sync [--account 号] [--days N | --since YYYY-MM-DD] [--max-pages N] [--download] [--images] [--limit N]
                                                   拉关注号的新文章；首次回看 30 天，之后增量
+                                                  加 --download 接着把正文全部下完（最常用，适合放后台跑）
                                                   只看某号最新：sync --account 号 --days 1
-  download [--account 号] [--status new,failed] [--since YYYY-MM-DD] [--limit N] [--images]
-  download <文章ID> ... [--images]                 下载正文（默认每篇间隔 8 秒、每次最多 50 篇）
+  download [--account 号] [--since YYYY-MM-DD] [--limit N] [--images] [--status ...]
+                                                  下载还没下的正文，上次因验证、断网没下成的自动带上
+  download <文章ID> ... [--images]                 下载指定的文章（默认每篇间隔 2 秒、每次最多 500 篇）
                                                   文章 ID 也可写 --review ID；指定了 ID 就不能再用 --account/--status/--since
-  fetch <文章链接> ... [--images]                  按链接直接下载（不用先搜、不用关注）
+  fetch <文章链接> ... [--images]                  按链接直接下载（不用先搜、不用关注；短链接最省请求）
   list [--account 号] [--top N] [--status ...] [--since YYYY-MM-DD]
                                                   按时间倒序列出库里的文章（不联网；要最新先 sync）
   export [--account 号] [--since YYYY-MM-DD] [--status ...] [--out 文件或目录]
@@ -45,7 +46,10 @@ const HELP = `wxmp ${VERSION} — 公众号搜索 / 追踪 / 下载（经微信�
 
   --account 可写号 ID、该号任一带 __biz= 的文章链接，或库里已有的公众号名称（如 --account 某某研究所）
   --since 按“时间”筛选：有收录时间（列表时间）用收录时间，否则用发布时间；日期是北京时间 0 点
-  --delay 秒  文章间隔，默认 8（sync / download / fetch）；--page-delay 秒  翻页间隔，默认 4（sync）
+  --delay 秒  文章间隔，默认 2（sync / download / fetch）；--page-delay 秒  翻页间隔，默认 4（sync）
+  --max-wait 分钟  下载时遇到验证或断网，最多一共等多久再自动接着下，默认 120；0 表示不等，立刻停
+  --resolve-links  同时查出长链接（search article / sync / list / export）。平时用短链接就够；每篇要多 1 到 2 次
+              请求（原文网站，不经过微信读书），查过的会记住
   --force     新结果不如本地已有版本时也覆盖（默认保留已有版本；sync / download / fetch / refix / import）`;
 
 // ───────────────────────── output & errors ─────────────────────────
@@ -74,7 +78,7 @@ function hintFor(err, inDoctor = false) {
   }
   if (code === "TIMEOUT") return "微信读书接口没有响应：先运行 wxmp doctor 检查；网络慢时可以设环境变量 WXMP_TIMEOUT_MS 调大超时。";
   if (code === "PARSE" || code === "SPAWN") return "微信读书接口运行异常：先运行 wxmp doctor 检查。";
-  return "疑似微信反爬（环境异常/验证）：先停一段时间，或在浏览器里打开原文完成验证。";
+  return "请求可能被限制了：停几个小时再运行，不要重试。";
 }
 
 // Upstream messages for run-stopping errors are English; say what happened in Chinese.
@@ -88,6 +92,7 @@ const STOP_TEXT = {
 const stopText = (err) => STOP_TEXT[err?.code] ?? describeUnknown(err);
 
 function failLoud(err, context) {
+  if (WEREAD_REFUSAL.has(err?.code)) refusal ??= err;
   throw new StopRun(`已停止（${context}）：${stopText(err)}\n${hintFor(err)}`);
 }
 
@@ -95,6 +100,14 @@ const ARTICLE_ERRORS = {
   [-2013]: "无权限：付费内容或没有阅读权限（-2013）",
   [-2003]: "微信读书找不到这篇（ID 可能不对，-2003）",
   SOURCE_CONTENT_INSUFFICIENT: "原文页面没有可用正文：可能是付费、已删除，或只能在微信里打开",
+  SOURCE_REMOVED: "原文已被删除或下架",
+  SOURCE_PRIVATE: "原文已被作者设为不公开",
+  SOURCE_NOTICE: "微信提示这篇看不了，可能已下架",
+  SOURCE_NOT_FOUND: "没有这篇文章（链接或文章 ID 不对）",
+  SOURCE_NO_DATA: "微信没有给出这篇文章的内容",
+  SOURCE_BUSY: "微信暂时出错",
+  SOURCE_UNEXPECTED: "微信返回了认不出的页面",
+  SOURCE_WECHAT_CHALLENGE: "打开原文时微信要求验证",
   SOURCE_URL_INVALID: "原文链接无效",
   SOURCE_TIMEOUT: "打开原文超时",
   SOURCE_FETCH_FAILED: "打开原文失败",
@@ -104,9 +117,17 @@ const ARTICLE_ERRORS = {
   SOURCE_REDIRECT_LIMIT: "原文链接转了太多次，没有下载",
   ARTICLE_UNAVAILABLE: "原文暂时无法读取",
 };
-// The article page could not be fetched at all. One such failure is that article's; three in a row
-// with nothing going through in between are the network or a block, and stop a batch.
-const PAGE_UNREACHABLE = new Set(["SOURCE_TIMEOUT", "SOURCE_FETCH_FAILED", "SOURCE_HTTP_ERROR"]);
+// What a failed article means for the rest of a batch. GONE is final: the author deleted or hid it. Like
+// "no such article" it is an answer, so the way is clear for the others. A refusal (verification) and a
+// bad connection pass with time: such an article is tried again, in this run and by the next download,
+// without anybody asking for it.
+const GONE = new Set(["SOURCE_REMOVED", "SOURCE_PRIVATE", "SOURCE_NOTICE"]);
+const ANSWERED = new Set([...GONE, "SOURCE_NOT_FOUND"]);
+// Being sent somewhere unknown counts as a refusal too: a new kind of block would look just like that.
+const REFUSED = new Set(["SOURCE_WECHAT_CHALLENGE", "SOURCE_UNEXPECTED", "SOURCE_REDIRECT_INVALID", "SOURCE_REDIRECT_LIMIT"]);
+const OFFLINE = new Set(["SOURCE_TIMEOUT", "SOURCE_FETCH_FAILED", "SOURCE_HTTP_ERROR", "SOURCE_BUSY"]);
+/** SQL for the articles a download takes up again by itself: the reasons above, as stored. */
+const RETRY_LATER = `(status='failed' and error in (${[...REFUSED, ...OFFLINE].map((c) => `'${ARTICLE_ERRORS[c]}'`).join(",")}))`;
 
 /**
  * An error with no known meaning: say so in Chinese and keep the client's own words, which are the
@@ -167,9 +188,11 @@ function friendlyError(e) {
   return describeUnknown(e);
 }
 
-/** A captcha / "environment abnormal" page instead of an article. */
+/** A captcha, "environment abnormal" or "too many requests" page instead of an article. */
 function looksLikeVerificationPage(html) {
-  return /环境异常/.test(html) && /完成验证|去验证/.test(html) && /captcha/i.test(html);
+  if (/环境异常/.test(html) && /完成验证|去验证/.test(html) && /captcha/i.test(html)) return true;
+  // Page scripts may hold such a message for later use; only one that is shown counts.
+  return /(?:访问|操作)(?:过于)?频繁/.test(html.replace(/<script\b[\s\S]*?<\/script>/gi, ""));
 }
 
 // ───────────────────────── accounts ─────────────────────────
@@ -226,7 +249,9 @@ async function downloadImages(markdown, assetsDir, prefix, gapMs = 250) {
       continue;
     }
     try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(20_000) });
+      // A broken connection gets a second try; an answer such as 404 does not.
+      const get = () => fetch(url, { signal: AbortSignal.timeout(20_000) });
+      const res = await get().catch(async () => (await sleep(2 * SECOND), get()));
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const fmt = (url.match(/wx_fmt=(\w+)/)?.[1] || res.headers.get("content-type")?.split("/")[1] || "jpg").toLowerCase();
       const ext = { jpeg: "jpg", "svg+xml": "svg" }[fmt] || fmt.replace(/[^a-z0-9]/g, "") || "jpg";
@@ -335,7 +360,7 @@ async function materialize(store, row, opts) {
     `account_id: ${accountId}`,
     `review_id: ${row.review_id}`,
     `published: ${pubTime ? bj(pubTime) + " (北京时间)" : "未知"}`,
-    `source: ${longUrl || opts.docUrl || row.doc_url || shortUrl}`,
+    `source: ${longUrl || shortUrl || opts.docUrl || row.doc_url}`,
     `source_short: ${shortUrl}`,
     `fetched: ${bjIso(fetchedAt)} (北京时间)`,
     `status: ${status}`,
@@ -471,37 +496,171 @@ const hasGoodCopy = (row) => Boolean(row && GOOD.has(row.status) && row.md_path 
  */
 const isUnknownError = (e) => e instanceof WereadError && ARTICLE_ERRORS[e.code] === undefined;
 
+// Seconds between two articles, and how long a minute and a second of waiting are (the tests shorten them).
+const ARTICLE_DELAY = 2;
+const LIMIT = 500; // articles per run, unless --limit says otherwise
+const MINUTE = Number(process.env.WXMP_MINUTE_MS ?? 60_000);
+const SECOND = MINUTE / 60;
+
+const SHORT_LINK = /^https?:\/\/mp\.weixin\.qq\.com\/s\//;
+
+// Once WeRead has asked for a verification, a pause or a new login, this run does not ask it again.
+const WEREAD_REFUSAL = new Set([-2041, -2010, "AUTH"]);
+let refusal;
+function askWeread(args, options) {
+  if (refusal) throw refusal;
+  try {
+    return runWeread(args, options);
+  } catch (e) {
+    if (WEREAD_REFUSAL.has(e.code)) refusal = e;
+    throw e;
+  }
+}
+
 /**
- * Network download of one article: review single (if needed) → read-article → materialize.
- * `row` may be a bare { review_id } for an ID that is not in the DB yet; nothing is written for it
- * unless WeRead knows the article. A failed re-download keeps the earlier good copy.
+ * The ways to ask for an article, best first; the next one is tried only when WeChat refuses (asks for
+ * a verification, or answers with something that is no article). The short link follows from the article
+ * ID and costs nothing, so everything is tried with it before the long link, which WeRead has to be
+ * asked for.
+ */
+const WAYS = [
+  { name: "短链接", link: "short", form: "json", as: "eink" },
+  { name: "短链接整页", link: "short", form: "page", as: "eink" },
+  { name: "短链接，微信身份", link: "short", form: "page", as: "wechat" },
+  { name: "短链接，电脑浏览器身份", link: "short", form: "page", as: "chrome" },
+  { name: "长链接", link: "long", form: "json", as: "eink" },
+];
+// Which one worked last. Every article starts with the first, by far the cheapest, and goes on with this one.
+let worked = 0;
+let passed; // the ID of the article that went through last
+
+/**
+ * Does an article that went through before still do? If not (false), a failure is not about the article
+ * at hand. One that was hidden meanwhile proves nothing, so articles of up to three other accounts are
+ * asked for in that case. Undefined when there is none to ask for.
+ */
+function othersPass(store) {
+  if (wereadSource() === "external") return undefined;
+  const latest = store.all("select review_id, max(fetched_at) from articles where status in ('ok','fixed') group by account_id order by 2 desc limit 3");
+  let answer;
+  for (const id of new Set([passed, ...latest.map((r) => r.review_id)])) {
+    const { shortUrl } = articleLinks(id);
+    if (!shortUrl) continue;
+    try {
+      runWeread(["public-accounts", "read-article", shortUrl, "--form", WAYS[0].form, "--as", WAYS[0].as]);
+      return true;
+    } catch (e) {
+      answer = false;
+      if (!GONE.has(e.code)) break;
+    }
+  }
+  return answer;
+}
+
+// Each long link looked up is a WeRead request, so one run asks for a limited number of them.
+const LOOKUPS_PER_RUN = 50;
+let lookups = 0;
+
+/** The long link of an article: stored, or from WeRead (a limited number per run, at the pace of the list). */
+async function longLinkOf(store, row) {
+  const known = articleLinks(row.review_id, row.doc_url).rawLong;
+  if (known || !row.review_id || refusal || lookups >= LOOKUPS_PER_RUN) return known;
+  if (lookups++) await sleep(4 * SECOND);
+  try {
+    const found = articleLinks(row.review_id, askWeread(["review", "single", row.review_id])?.review?.mpInfo?.doc_url).rawLong;
+    // Remembered, so that an article that stays refused does not cost a WeRead request every time.
+    if (found) store.db.prepare("update articles set doc_url=coalesce(doc_url,?) where review_id=?").run(found, row.review_id);
+    row.doc_url ??= found;
+    return found;
+  } catch (e) {
+    if (e instanceof WereadError) return undefined; // the article stays refused; nothing else depends on it
+    throw e;
+  }
+}
+
+/**
+ * Read one article. `link` names the one link to use (paid articles, an external weread-omni);
+ * otherwise the WAYS are gone through. A connection that breaks is tried twice more on the spot.
+ */
+async function readArticle(store, row, { link, shortUrl, options }) {
+  const read = async (url, more) => {
+    for (const wait of [2, 8, 0]) {
+      try {
+        return runWeread(["public-accounts", "read-article", url, ...options, ...more], { timeoutMs: 75_000 });
+      } catch (e) {
+        // A reader that did not come back in time (the computer was asleep, …) gets another chance too.
+        if (!(OFFLINE.has(e.code) || e.code === "TIMEOUT") || !wait) throw e;
+        await sleep(wait * SECOND);
+      }
+    }
+  };
+  // Where the data form does not say why there is no article, the page may.
+  const readAny = (url, form, as) =>
+    read(url, ["--form", form, "--as", as]).catch((e) => {
+      if (e.code !== "SOURCE_NO_DATA") throw e;
+      return read(url, ["--form", "page", "--as", as]);
+    });
+  if (link) return { j: await (wereadSource() === "external" ? read(link, []) : readAny(link, "json", "eink")), link };
+  let refused;
+  for (const w of new Set([WAYS[0], WAYS[worked], ...WAYS])) {
+    const url = w.link === "short" ? shortUrl : await longLinkOf(store, row);
+    if (!url) continue;
+    if (refused) await sleep(3 * SECOND);
+    try {
+      const j = await readAny(url, w.form, w.as);
+      if (refused && worked !== WAYS.indexOf(w)) out(`      ${ARTICLE_ERRORS[refused.code]}，改用“${w.name}”抓到了`);
+      worked = WAYS.indexOf(w);
+      return { j, link: url };
+    } catch (e) {
+      if (!REFUSED.has(e.code)) throw e;
+      refused = e;
+    }
+  }
+  throw refused;
+}
+
+/**
+ * Network download of one article: read it → materialize.
+ * The body, title, account, time and long link all come with one request for the short link, so WeRead
+ * (where the human verification comes from) is not asked at all. It still is, for the long link, in
+ * three cases: a paid article (the purchase check is asked with it), an external weread-omni (it looks
+ * every article up itself) and an ID that has no short link.
+ * `row` may be a bare { review_id } for an ID that is not in the DB yet, or { link } for a short link
+ * whose account only the article tells (row.review_id is filled in then); nothing is written for either
+ * unless the article exists. A failed re-download keeps the earlier good copy.
  */
 async function downloadOne(store, row, { images, gapMs = 1500, force = false }) {
-  let known = Boolean(store.getArticle(row.review_id));
+  const target = row;
+  let known = Boolean(row.review_id && store.getArticle(row.review_id));
   const hadGood = hasGoodCopy(row);
+  const payUnknown = row.pay_type == null;
   // `failure` marks a result where nothing came through this time (the old copy may still be kept).
   const fail = (msg, e) => {
-    const unknown = isUnknownError(e);
-    const unreachable = e instanceof WereadError && PAGE_UNREACHABLE.has(e.code);
-    if (hadGood) return { status: row.status, kept: true, failure: true, error: msg, unknown, unreachable };
+    const more = { failure: true, error: msg, unknown: isUnknownError(e), gone: GONE.has(e?.code), answered: ANSWERED.has(e?.code), refused: REFUSED.has(e?.code), offline: OFFLINE.has(e?.code) };
+    if (hadGood) return { status: row.status, kept: true, ...more };
     if (known) store.markFailed(row.review_id, msg);
-    return { status: "failed", failure: true, error: msg, unknown, unreachable };
+    return { status: "failed", ...more };
   };
-  let docUrl = row.doc_url;
+  const external = wereadSource() === "external";
+  const viaWeread = external || row.pay_type === 2;
+  const { shortUrl } = articleLinks(row.review_id, row.link);
+  let link = viaWeread || !shortUrl ? row.doc_url : undefined;
   let pubTime = row.pub_time;
   let accName;
   let fresh = {}; // title and pay type for an article with a good copy: saved only with an accepted download
-  if (!docUrl || !pubTime || /^https?:\/\/mp\.weixin\.qq\.com\/s\//.test(docUrl)) {
+  if ((viaWeread || !shortUrl) && (!link || SHORT_LINK.test(link))) {
     let rv;
     try {
-      rv = runWeread(["review", "single", row.review_id]);
+      rv = askWeread(["review", "single", row.review_id]);
     } catch (e) {
+      // Only this article needs WeRead: it waits for the next run, the others go on.
+      if (WEREAD_REFUSAL.has(e.code)) return { status: row.status ?? "new", waits: true, error: `${row.pay_type === 2 ? "付费文章" : "这篇"}要先问微信读书，现在问不了` };
       if (isFatal(e)) failLoud(e, `review single ${row.review_id}`);
       return fail(articleError(e), e);
     }
     if (!isObj(rv?.review) || !isObj(rv.review.mpInfo)) throw new WereadError("PARSE", "微信读书接口输出格式不对：文章信息里没有 review.mpInfo");
     const mp = rv.review.mpInfo;
-    docUrl = mp.doc_url || docUrl;
+    link = mp.doc_url || link;
     pubTime = mp.time || pubTime;
     accName = mp.mp_name;
     const accountId = row.account_id || rv?.review?.belongBookId || accountOfReview(row.review_id);
@@ -510,20 +669,22 @@ async function downloadOne(store, row, { images, gapMs = 1500, force = false }) 
     if (hadGood) {
       fresh = { title: mp.title, payType: mp.payType };
       store.upsertArticle({ reviewId: row.review_id, accountId });
-    } else store.upsertArticle({ reviewId: row.review_id, accountId, docUrl, pubTime, title: mp.title, payType: mp.payType });
+    } else store.upsertArticle({ reviewId: row.review_id, accountId, docUrl: link, pubTime, title: mp.title, payType: mp.payType });
     known = true;
     row = store.getArticle(row.review_id);
-    if (!docUrl) return fail("微信读书没有给出原文链接");
+    if (!link) return fail("微信读书没有给出原文链接");
     if (gapMs) await sleep(gapMs);
   }
   let j;
   try {
-    // The embedded client is told what is already known (the article ID and its pay type), so it only
-    // downloads the page; an external weread-omni looks both up again.
-    const have = wereadSource() === "embedded" ? ["--review-id", row.review_id, ...(Number.isInteger(row.pay_type) ? ["--pay-type", String(row.pay_type)] : [])] : [];
-    j = runWeread(["public-accounts", "read-article", docUrl, ...have], { timeoutMs: 60_000 });
+    // The embedded client is told what is already known (the article ID and its pay type); an external
+    // weread-omni looks both up again.
+    const options = external ? [] : [...(row.review_id ? ["--review-id", row.review_id] : []), ...(Number.isInteger(row.pay_type) ? ["--pay-type", String(row.pay_type)] : [])];
+    ({ j, link } = await readArticle(store, row, { link, shortUrl, options }));
   } catch (e) {
-    if (isFatal(e)) failLoud(e, `read-article ${row.review_id}`);
+    if (isFatal(e) && !REFUSED.has(e.code)) failLoud(e, `原文 ${link ?? shortUrl}`);
+    // The notice does not say why, and "gone" is final: believe it only while other articles come through.
+    if (e.code === "SOURCE_NOTICE" && !othersPass(store)) e.code = "SOURCE_UNEXPECTED";
     return fail(articleError(e), e);
   }
   if (!isObj(j) || (typeof j.sourceSha256 !== "string" && typeof j.markdown !== "string" && typeof j.sourceHtml !== "string")) {
@@ -532,19 +693,46 @@ async function downloadOne(store, row, { images, gapMs = 1500, force = false }) 
   // The embedded client hands the page over; weread-omni keeps it in its content library.
   const blob = typeof j.sourceHtml === "string" ? undefined : libraryBlobPath(j.sourceSha256);
   const html = typeof j.sourceHtml === "string" ? j.sourceHtml : blob ? readFileSync(blob, "utf8") : undefined;
-  if (html && !jsContentFragment(html) && looksLikeVerificationPage(html)) {
-    failLoud(new WereadError("WECHAT", "原文页面返回了微信的验证页"), `read-article ${row.review_id}`);
+  const fragment = html ? jsContentFragment(html) : null;
+  if (html && !fragment && looksLikeVerificationPage(html)) return fail(ARTICLE_ERRORS.SOURCE_WECHAT_CHALLENGE, { code: "SOURCE_WECHAT_CHALLENGE" });
+  if (!known) {
+    if (!fragment && !j.markdown) return fail(ARTICLE_ERRORS.SOURCE_CONTENT_INSUFFICIENT);
+    if (!row.review_id) {
+      // The article says which account it belongs to; one that does not is looked up in WeRead.
+      let id = reviewIdOf(accountIdFromUrl(j.longUrl), shortUrl) ?? j.reviewId;
+      try {
+        id ??= askWeread(["public-accounts", "resolve-article", link]).reviewId;
+      } catch (e) {
+        if (isFatal(e)) failLoud(e, `resolve-article ${link}`);
+        return fail(/no review ID/i.test(e.message) ? "页面上看不出是哪个公众号的文章，微信读书也没有收录它" : articleError(e), e);
+      }
+      target.review_id = id; // the caller reports by it
+      row = { ...row, review_id: id };
+    }
+  }
+  // An article nothing was known about turns out to be a paid one: read it the way paid articles are
+  // read, in case this account bought it. Without WeRead the free part is what there is.
+  if (j.status === "partial" && payUnknown && row.pay_type == null && !external && !refusal) {
+    if (gapMs) await sleep(gapMs);
+    const paid = await downloadOne(store, { ...row, pay_type: 2 }, { images, gapMs, force });
+    if (!paid.waits) return paid;
+  }
+  if (!known) {
+    const accountId = accountOfReview(row.review_id);
+    store.upsertAccount({ accountId });
+    store.upsertArticle({ reviewId: row.review_id, accountId, title: j.title ?? undefined });
+    row = store.getArticle(row.review_id);
   }
   const published = Date.parse(j.publishedAt ?? "");
   return materialize(store, row, {
-    html,
+    fragment,
     // markdown is weread-omni's own extraction (compared with ours), or the embedded client's stand-in
     // for a page without the body container; a missing one only means there is nothing to compare.
     toolMd: typeof j.markdown === "string" ? j.markdown : undefined,
     sha256: j.sourceSha256,
     pubTime: Number.isFinite(published) ? Math.floor(published / 1000) : pubTime,
-    docUrl: articleLinks(row.review_id, docUrl, j.sourceUrl).longUrl || j.sourceUrl || docUrl,
-    title: fresh.title,
+    docUrl: articleLinks(row.review_id, link, row.doc_url, j.longUrl, j.sourceUrl).rawLong || j.sourceUrl || link,
+    title: fresh.title || j.title || undefined,
     payType: fresh.payType,
     accName: j.accountName || accName,
     partial: j.status === "partial",
@@ -563,66 +751,171 @@ function summarize(t) {
   if (t.partial) parts.push(`付费试读 ${t.partial} 篇`);
   if (t.short) parts.push(`短文 ${t.short} 篇`);
   if (t.kept) parts.push(`保留旧版 ${t.kept} 篇`);
+  if (t.gone) parts.push(`原文已删或不公开 ${t.gone} 篇`);
   if (t.failed) parts.push(`失败 ${t.failed} 篇`);
+  if (t.later) parts.push(`留到下次 ${t.later} 篇`);
   const text = parts.join("、") || "没有处理任何文章";
   return t.imgFailed ? `${text}；其中 ${t.imgFailed} 篇有图片没下载成功（保留了原链接，补图片的命令见上面那一行）` : text;
 }
 
-/** Something in the batch did not fully go through (exit code 1): failed, kept the old copy, or pictures missing. */
-const incomplete = (t) => Boolean(t.failed || t.kept || t.imgFailed);
+/**
+ * Something in the batch did not fully go through (exit code 1): failed, kept the old copy, or pictures
+ * missing. An article its author deleted or hid is no such thing: there is nothing left to do about it.
+ */
+const incomplete = (t) => Boolean(t.failed || t.kept || t.later || t.imgFailed);
 
-async function downloadMany(store, rows, { images, limit, delay, force = false, label = "download" }) {
-  const todo = rows.slice(0, limit);
+// Minutes to wait before going on by itself, one after the other, while nothing gets through.
+const PAUSES = { refused: [5, 15, 30, 60], offline: [1, 3, 10, 30] };
+// How many articles in a row have to fail before it is taken for everybody's problem, not theirs.
+const IN_A_ROW = { refused: 2, offline: 3 };
+const GONE_IN_A_ROW = 5;
+const MAX_WAIT = 120;
+
+/**
+ * Download a batch without anybody watching. An article that is refused or cannot be reached is set
+ * aside and tried again at the end. When several in a row fare like that, or nothing else is left, an
+ * article that went through before is asked for: if it does not either, it is not about them, and the
+ * batch waits and goes on by itself, first after minutes, then after longer (--max-wait in all).
+ */
+async function downloadMany(store, rows, { images, limit, delay, force = false, label = "download", maxWait = MAX_WAIT }) {
+  const total = Math.min(rows.length, limit);
   if (rows.length > limit) out(`共 ${rows.length} 篇待下载，本次只下 ${limit} 篇（--limit 可调）。`);
+  const queue = rows.slice(0, limit).map((row, i) => ({ row, n: i + 1 }));
+  const aside = [];
   const tally = {};
   // Unexplained errors since the last article that went through. Known per-article failures (paid,
   // not found, no usable content) neither count nor reset it: the client may still be broken.
   let streak = 0;
-  // Article pages that could not be fetched at all since the last article that went through.
-  let unreachable = 0;
-  for (const [i, row] of todo.entries()) {
-    if (i > 0) await sleep(delay * 1000);
-    let r;
-    try {
-      r = await downloadOne(store, row, { images, gapMs: Math.min(1500, delay * 1000), force });
-    } catch (e) {
-      // Stopped part-way (risk control, a busy database, …): say what was done before the error.
-      if (i > 0) out(`下载结果：${summarize(tally)}（第 ${i + 1} 篇处中断）`);
-      throw e;
+  const row = { refused: 0, offline: 0 }; // articles in a row that failed for a reason that passes
+  const step = { refused: 0, offline: 0 }; // pauses taken since things last went well
+  let smooth = 0;
+  let waited = 0;
+  let easier = 0; // extra seconds between two articles since the last refusal
+  let started = false;
+  let rested = false; // a pause was just taken and nothing tried since
+  let last; // of an article that was set aside: { why, error }
+  let gone = []; // said to be gone, or never to have been there, since an article went through
+
+  /** Wait for things to get better, if it takes that; false when the time for it is used up. */
+  const pause = async (why, error) => {
+    if (othersPass(store)) {
+      last = undefined;
+      row.refused = row.offline = 0;
+      return true;
     }
-    const key = r.kept ? "kept" : r.status;
+    const minutes = PAUSES[why][step[why]++];
+    if (minutes === undefined || waited + minutes > maxWait) return false;
+    waited += minutes;
+    out(`      ${why === "refused" ? `${error}，几种方式都不行` : `网络不通（${clip(error, 40)}）`}：先等 ${minutes} 分钟，北京时间 ${bj(Math.floor((Date.now() + minutes * MINUTE) / 1000)).slice(11)} 自动接着下，不用管它`);
+    await sleep(minutes * MINUTE);
+    if (why === "refused") easier = Math.min(Math.max(easier * 2, 5), 30); // and go easier from here on
+    return (rested = true);
+  };
+  const report = (job, r) => {
+    const key = tallyKey(r);
     tally[key] = (tally[key] || 0) + 1;
     const imgFailed = r.notes?.some((n) => /张图下载失败/.test(n));
     if (imgFailed) tally.imgFailed = (tally.imgFailed || 0) + 1;
-    const title = clip(store.getArticle(row.review_id)?.title || row.title || row.review_id, 40);
+    const stored = job.row.review_id ? store.getArticle(job.row.review_id) : undefined;
+    const title = clip(stored?.title || job.row.title || job.row.review_id || job.row.link, 40);
     let line;
     // The keep reason is shown in full: it ends with how to override it (--force).
     if (r.kept) line = `${pad("保留旧版", 9)}${title}  ${r.thinner ? "" : "这次没下成："}${r.error}`;
+    else if (r.waits) line = `${pad("以后再下", 9)}${title}  ${r.error}`;
     else if (r.status === "failed") line = `${pad("failed", 9)}${title}  ${clip(r.error, 100)}`;
     else line = `${pad(r.status, 9)}${title}  正文 ${r.bodyChars ?? "?"} 字  图 ${r.images ?? 0}${r.imageNote ? `（${r.imageNote}）` : ""}${r.notes?.length ? `  ${clip(r.notes.join("；"), 40)}` : ""}`;
     // Only the pictures are retried this way (from the stored page): no request to WeRead.
-    if (imgFailed && !r.kept) line += `  补图片：refix ${row.review_id} --images`;
-    out(`[${i + 1}/${todo.length}] ${line}`);
-    showLinks(store.getArticle(row.review_id) ?? row);
+    if (imgFailed && !r.kept) line += `  补图片：refix ${job.row.review_id} --images`;
+    out(`[${job.n}/${total}] ${line}`);
+    showLinks(stored ?? job.row);
+  };
+  /** Nothing gets through any more: what is left is taken up by the next download, by itself. */
+  const giveUp = (why, error) => {
+    const left = queue.length + aside.length;
+    out(`下载结果：${summarize(tally)}${left ? `，还剩 ${left} 篇没下` : ""}`);
+    const spent = waited ? `等了 ${waited} 分钟后仍然不行` : "没有等待（--max-wait 不允许）";
+    if (why === "refused") throw new StopRun(`已停止（${label}）：${error}，${spent}。\n过几个小时再运行同一条命令，会从没下的接着下。急着看的文章，用短链接在浏览器里打开。`);
+    throw new StopRun(`已停止（${label}）：打不开原文，${spent}，最后一次：${clip(error, 80)}\n检查网络后再运行同一条命令，会从没下的接着下。`);
+  };
+
+  while (queue.length || aside.length) {
+    if (!queue.length) {
+      // Everything else is done. If things went well since, these were refused for themselves and get
+      // one more try; if not, it is not about them, so wait first.
+      if (last && !rested && !(await pause(last.why, last.error))) giveUp(last.why, last.error);
+      queue.push(...aside.splice(0).map((job) => ({ ...job, again: !last })));
+      if (!last) out(`      回头再试先前放下的 ${queue.length} 篇`);
+    }
+    const job = queue.shift();
+    if (started) await sleep(delay * 1000 + easier * SECOND);
+    started = true;
+    rested = false;
+    let r;
+    try {
+      r = await downloadOne(store, job.row, { images, gapMs: Math.min(1500, delay * 1000), force });
+    } catch (e) {
+      // Stopped part-way (a busy database, a broken client, …): say what was done before the error.
+      if (job.n > 1) out(`下载结果：${summarize(tally)}（第 ${job.n} 篇处中断）`);
+      throw e;
+    }
+    const why = r.refused ? "refused" : r.offline ? "offline" : undefined;
+    if (why && !job.again) {
+      last = { why, error: r.error };
+      smooth = 0;
+      row[why] += 1;
+      const stored = job.row.review_id ? store.getArticle(job.row.review_id) : undefined;
+      out(`[${job.n}/${total}] ${pad("先放下", 9)}${clip(stored?.title || job.row.title || job.row.review_id || job.row.link, 40)}  ${clip(r.error, 60)}`);
+      aside.push(job);
+      if (row[why] >= IN_A_ROW[why]) {
+        if (!(await pause(why, r.error))) giveUp(why, r.error);
+        if (last) row[why] = IN_A_ROW[why] - 1; // one more failure and it is still not over
+      }
+      continue;
+    }
+    report(job, r);
     // Three unexplained errors (whatever their codes) with nothing going through in between mean
     // the WeRead client itself is not working.
-    const through = !r.failure && r.status !== "failed";
+    const through = !r.failure && !r.waits && r.status !== "failed";
     if (r.unknown) streak += 1;
     else if (through) streak = 0;
-    if (r.unreachable) unreachable += 1;
-    else if (through) unreachable = 0;
+    if (through) {
+      passed = job.row.review_id;
+      gone = [];
+    }
+    if (r.answered && gone.push({ job, key: tallyKey(r) }) >= GONE_IN_A_ROW) {
+      // An author may hide a lot, but were WeChat to answer like this to everything, a whole batch would
+      // be written off without a word. Those verdicts only stand while another article still comes through.
+      const doubted = othersPass(store) === false ? gone : [];
+      gone = [];
+      if (doubted.length) {
+        for (const { job: { row: { review_id: id } }, key } of doubted) {
+          tally[key] -= 1;
+          if (id && store.getArticle(id)?.status === "failed") store.markFailed(id, ARTICLE_ERRORS.SOURCE_UNEXPECTED);
+        }
+        aside.push(...doubted.map((d) => d.job));
+        last = { why: "refused", error: "微信说好多篇都看不了，连以前抓到过的也一样" };
+        if (!(await pause(last.why, last.error))) giveUp(last.why, last.error);
+        continue;
+      }
+    }
+    if (through || r.answered) {
+      last = undefined;
+      row.refused = row.offline = 0;
+      if (++smooth >= 30) step.refused = step.offline = 0;
+    }
     if (streak >= 3) {
       out(`下载结果：${summarize(tally)}`);
       throw new StopRun(`已停止（${label}）：微信读书接口连续 3 篇返回无法识别的错误，最后一次：${clip(r.error, 80)}\n先运行 wxmp doctor 检查；问题不在单篇文章，继续下载只会全部失败。`);
     }
-    // Three pages in a row that cannot be opened are not three bad articles: the network is down, or
-    // WeChat is refusing this machine for now. Going on would mark the whole batch failed.
-    if (unreachable >= 3) {
-      out(`下载结果：${summarize(tally)}`);
-      throw new StopRun(`已停止（${label}）：连续 3 篇都打不开原文页，最后一次：${clip(r.error, 80)}\n多半是网络问题，或暂时被微信限制：检查网络，过一段时间再运行。这几篇已标成失败，之后用 download --status failed 重试。`);
-    }
   }
   return tally;
+}
+
+const tallyKey = (r) => (r.kept ? "kept" : r.gone ? "gone" : r.waits ? "later" : r.status);
+
+/** After a batch: say what only the user can do for WeRead, where something is waiting for it. */
+function remindWeread(tally) {
+  if (refusal && tally.later) throw new StopRun(`有 ${tally.later} 篇要先问微信读书才能下：${stopText(refusal)}\n${hintFor(refusal)}`);
 }
 
 // ───────────────────────── search & watch ─────────────────────────
@@ -633,25 +926,47 @@ function printAccounts(store, ids, top) {
   }
 }
 
-function showLinks(row) {
-  const { longUrl, shortUrl } = articleLinks(row.review_id, row.doc_url);
-  out("  长链接 " + (longUrl || "暂缺") + "\n  短链接 " + (shortUrl || "暂缺"));
+/** The short link opens the article and costs nothing; the long one is shown where it was asked for. */
+function showLinks(row, long = false) {
+  const { longUrl, shortUrl, rawLong } = articleLinks(row.review_id, row.doc_url);
+  if (shortUrl) out("  短链接 " + shortUrl);
+  if (long || !shortUrl) out("  长链接 " + (longUrl || (shortUrl ? "" : rawLong) || "暂缺"));
 }
 
-// Keep offline commands offline unless the caller requests missing metadata.
-async function resolveLinks(store, rows) {
-  const lookup = async id => runWeread(["review", "single", id]);
-  let requested = 0;
-  for (const row of rows) {
-    if (articleLinks(row.review_id, row.doc_url).longUrl) continue;
-    if (requested++) await sleep(1500);
-    const rv = await lookup(row.review_id).catch(e => {
-      if (!(e instanceof WereadError) || isFatal(e)) throw e;
-      out(row.review_id + " 未取得长链接：" + articleError(e));
-    });
-    const url = rv?.review?.mpInfo?.doc_url;
+/**
+ * --resolve-links: get the long links that are missing. The article host gives them itself, signed, when
+ * the data of an article is asked for by a long link; the parts of that come with its short link. So this
+ * is one or two small requests an article and none to WeRead.
+ */
+async function resolveLinks(store, rows, pause = ARTICLE_DELAY) {
+  const ask = (link) => runWeread(["public-accounts", "read-article", link, "--form", "json", "--as", "eink"]).longUrl;
+  const missing = rows.filter((r) => !articleLinks(r.review_id, r.doc_url).longUrl);
+  const todo = missing.slice(0, LIMIT);
+  let offline = 0;
+  if (todo.length < missing.length) out(`长链接一次最多查 ${LIMIT} 篇，还有 ${missing.length - todo.length} 篇没查；短链接不受影响。`);
+  for (const [i, row] of todo.entries()) {
+    if (i) await sleep(pause * 1000);
+    const { shortUrl, rawLong } = articleLinks(row.review_id, row.doc_url);
+    let url;
+    try {
+      if (wereadSource() === "external") url = runWeread(["review", "single", row.review_id])?.review?.mpInfo?.doc_url;
+      else {
+        url = rawLong || (shortUrl && ask(shortUrl));
+        if (url && !articleLinks(row.review_id, url).longUrl) url = ask(url);
+      }
+    } catch (e) {
+      if (!(e instanceof WereadError) || (isFatal(e) && !REFUSED.has(e.code))) throw e;
+      out(`${row.review_id} 没有取得长链接：${articleError(e)}`);
+      offline = OFFLINE.has(e.code) ? offline + 1 : 0;
+      if (REFUSED.has(e.code) || offline >= 3) {
+        out("长链接先不查了，短链接不受影响。");
+        break;
+      }
+      continue;
+    }
+    offline = 0;
     if (!articleLinks(row.review_id, url).longUrl) {
-      if (rv) out(row.review_id + " 微信读书未返回完整长链接");
+      out(`${row.review_id} 没有取得能用的长链接`);
       continue;
     }
     row.doc_url = url;
@@ -713,7 +1028,7 @@ async function cmdSearch(store, [kind, ...rest], o) {
     for (const a of shownRows) {
       const rid = a.review_id;
       out(`${pad(accountLabel(store, a.account_id, 10), 22)}${clip(a.title, 44)}\n${" ".repeat(22)}${rid}${a.abstract ? `\n${" ".repeat(22)}摘要：${clip(a.abstract, 60)}` : ""}`);
-      showLinks(a);
+      showLinks(a, o["resolve-links"]);
     }
   }
 }
@@ -958,19 +1273,28 @@ async function syncAccount(store, account, o) {
 
 async function cmdSync(store, args, o) {
   if (args.length) throw new UsageError(`多余的参数：${args.join(" ")}`);
-  const forDownload = ["limit", "images", "force"].filter((k) => o[k] !== undefined);
+  const forDownload = ["limit", "images", "force", "max-wait"].filter((k) => o[k] !== undefined);
   if (forDownload.length && !o.download) throw new UsageError(`sync 的 ${forDownload.map((k) => `--${k}`).join("、")} 只在加了 --download 时有用（运行 help 查看用法）`);
   const accounts = o.account ? [store.getAccount(o.account) ?? { account_id: o.account }] : store.watched();
   if (!accounts.length) return out("没有关注的号。先 `watch add <号ID>`，或用 --account 指定。");
   const synced = [];
   let failures = 0;
+  let stopped; // WeRead stopped the listing (verification, rate limit, login, …)
   for (const [i, acc] of accounts.entries()) {
     if (i > 0) await sleep(Number(o["page-delay"] ?? 4) * 1000);
     let r;
     try {
       r = await syncAccount(store, acc, o);
     } catch (e) {
-      if (e instanceof StopRun || (e instanceof WereadError && isFatal(e))) throw e;
+      if (e instanceof StopRun || (e instanceof WereadError && isFatal(e))) {
+        // The articles listed so far do not need WeRead any more: get them first, then say what is
+        // wrong, so that whoever has to verify comes back to finished downloads.
+        if (!o.download) throw e;
+        stopped = e;
+        if (e instanceof WereadError) refusal ??= e;
+        out(`文章列表同步到第 ${i + 1} 个号停下了：${e instanceof StopRun ? e.message.split("\n")[0].replace(/^已停止（[^）]*）：/, "") : stopText(e)}\n先把已经在列表里的文章下完，最后再说怎么处理。`);
+        break;
+      }
       failures += 1;
       let msg = friendlyError(e);
       if (/找不到这个号/.test(msg) && store.getAccount(acc.account_id)?.watch) msg += `；稍后再试一次，确认 ID 确实不对再 watch rm ${acc.account_id}`;
@@ -980,7 +1304,7 @@ async function cmdSync(store, args, o) {
     synced.push(acc.account_id);
     if (o["resolve-links"]) {
       const rows = store.all("select * from articles where account_id=? and list_time>=? order by list_time desc", acc.account_id, r.cutoff);
-      await resolveLinks(store, rows);
+      await resolveLinks(store, rows, Number(o.delay ?? ARTICLE_DELAY));
     }
     const pagesText = r.pagesA ? `翻了 ${r.pagesA + r.pagesB} 页：顶部 ${r.pagesA} 页、补旧 ${r.pagesB} 页` : `翻了 ${r.pages} 页`;
     out(`${pad(accountLabel(store, acc.account_id, 16), 34)}新增 ${r.added} 篇（${pagesText}，截止 ${bj(r.cutoff, false)}）`);
@@ -993,15 +1317,25 @@ async function cmdSync(store, args, o) {
       out(`  已翻满 ${r.maxPages} 页，还没到截止日 ${bj(r.cutoff, false)}。下次 sync 会从第 ${r.resumePage} 页附近接着补；想一次补完可以加大 --max-pages。`);
     }
   }
-  if (o.download && synced.length) {
-    const rows = store.all(`select * from articles where status='new' and ${TRACKED} and account_id in (${synced.map(() => "?").join(",")}) order by ${ARTICLE_TIME} desc`, ...synced);
+  const ids = stopped ? accounts.map((a) => a.account_id) : synced;
+  if (o.download && ids.length) {
+    const rows = pending(store, `account_id in (${ids.map(() => "?").join(",")})`, ids);
     if (rows.length) {
       out(`\n开始下载未下载的文章（共 ${rows.length} 篇）……`);
-      const t = await downloadMany(store, rows, { images: o.images, limit: Number(o.limit ?? 50), delay: Number(o.delay ?? 8), force: o.force, label: "sync" });
+      let t;
+      try {
+        t = await downloadMany(store, rows, { ...downloadOptions(o), label: "sync" });
+      } catch (e) {
+        // Both stopped: what the user has to do for WeRead must not get lost behind the other.
+        if (stopped && e instanceof StopRun) throw new StopRun(`${e.message}\n另外，${stopped instanceof StopRun ? stopped.message : `${stopText(stopped)}\n${hintFor(stopped)}`}`);
+        throw e;
+      }
       out(`下载结果：${summarize(t)}`);
       if (incomplete(t)) failures += 1;
+      if (!stopped) remindWeread(t);
     } else out("\n没有未下载的文章。");
   }
+  if (stopped) throw stopped;
   if (failures) process.exitCode = 1;
 }
 
@@ -1026,16 +1360,32 @@ function selectRows(store, o, defaultStatus) {
   return store.all(`select * from articles where ${where.join(" and ")} order by ${ARTICLE_TIME} desc`, ...params);
 }
 
+/** What a download takes up by itself: the new articles, then those that lately were refused or out of reach. */
+function pending(store, where = "1", params = []) {
+  return store.all(`select * from articles where (status='new' or ${RETRY_LATER}) and ${TRACKED} and ${where} order by status='failed', ${ARTICLE_TIME} desc`, ...params);
+}
+
+const downloadOptions = (o) => ({ images: o.images, limit: Number(o.limit ?? LIMIT), delay: Number(o.delay ?? ARTICLE_DELAY), force: o.force, maxWait: Number(o["max-wait"] ?? MAX_WAIT) });
+
 async function cmdDownload(store, args, o) {
   // Article IDs may also be given as plain arguments: download ID1 ID2 ...
   const bad = args.filter((a) => !REVIEW_ID.test(a));
   if (bad.length) throw new UsageError(`不是有效的文章 ID：${bad.join("、")}（文章 ID 形如 MP_WXS_数字_xxxx）`);
   if (args.length) o.review = [...(o.review ?? []), ...args];
-  const rows = selectRows(store, o, "new");
+  let rows;
+  if (o.review?.length || o.status) rows = selectRows(store, o, "new");
+  else {
+    const where = [];
+    const params = [];
+    if (o.account) where.push("account_id=?"), params.push(o.account);
+    if (o.since) where.push(`${ARTICLE_TIME}>=?`), params.push(parseDate(o.since));
+    rows = pending(store, where.join(" and ") || undefined, params);
+  }
   if (!rows.length) return out("没有符合条件的待下载文章。");
-  const t = await downloadMany(store, rows, { images: o.images, limit: Number(o.limit ?? 50), delay: Number(o.delay ?? 8), force: o.force });
+  const t = await downloadMany(store, rows, downloadOptions(o));
   out(`下载结果：${summarize(t)}`);
   if (incomplete(t)) process.exitCode = 1;
+  remindWeread(t);
 }
 
 async function cmdFetch(store, urls, o) {
@@ -1043,9 +1393,14 @@ async function cmdFetch(store, urls, o) {
   const rows = [];
   let bad = 0;
   let streak = 0; // consecutive resolve failures with errors that have no known meaning
+  let asked = 0;
+  const seen = new Set();
   try {
-    for (const [i, raw] of urls.entries()) {
+    for (const raw of urls) {
       const url = String(raw).trim();
+      const { shortUrl } = articleLinks("", url);
+      if (seen.has(shortUrl || url)) continue; // the same article given twice
+      seen.add(shortUrl || url);
       if (!url) {
         bad += 1;
         out("跳过：空链接");
@@ -1065,14 +1420,19 @@ async function cmdFetch(store, urls, o) {
         out(`跳过（链接不完整，缺 &mid=…&sn=… 部分）：${url}\n  在 PowerShell 里用 wxmp.cmd 时，链接里第一个 & 之后的部分会被截掉：改用 ${node} fetch "链接"，或在 cmd 里运行。`);
         continue;
       }
-      if (i > 0 && Number(o.delay ?? 8) > 0) await sleep(1500);
+      // A short link needs no lookup: with the account named on the page it is the article's ID.
+      if (shortUrl && wereadSource() !== "external") {
+        rows.push(store.articleByShortLink(shortUrl) ?? { link: shortUrl });
+        continue;
+      }
+      if (asked++ && Number(o.delay ?? ARTICLE_DELAY) > 0) await sleep(1500);
       let r;
       try {
         r = runWeread(["public-accounts", "resolve-article", url]);
       } catch (e) {
         if (isFatal(e)) failLoud(e, `resolve-article ${url}`);
         bad += 1;
-        if (/no review ID/i.test(e.message)) out(`微信读书没有收录这篇：${url}`);
+        if (/no review ID/i.test(e.message)) out(`微信读书没有收录这篇：${url}\n  有它的短链接（https://mp.weixin.qq.com/s/… 这种）就改用短链接，没收录也能抓。`);
         else out(`解析失败：${clip(articleError(e), 80)}  ${url}`);
         // "not indexed" is a known per-link answer: it neither counts nor resets the streak
         if (!/no review ID/i.test(e.message) && isUnknownError(e)) streak += 1;
@@ -1095,19 +1455,24 @@ async function cmdFetch(store, urls, o) {
       // An article with a good local copy keeps its stored link unless the download is accepted
       // (materialize saves the link then); the link given here is used for this download either way.
       const existing = store.getArticle(reviewId);
-      const docUrl = articleLinks(reviewId, url, existing?.doc_url).longUrl || url;
+      const docUrl = articleLinks(reviewId, url, existing?.doc_url).rawLong || url;
       store.upsertArticle(hasGoodCopy(existing) ? { reviewId, accountId } : { reviewId, accountId, docUrl });
       rows.push({ ...store.getArticle(reviewId), doc_url: docUrl });
     }
   } catch (e) {
     // Stopped while resolving the links: the ones resolved so far are recorded but not downloaded.
-    if (rows.length) out(`停下前已解析好 ${rows.length} 个链接，还没下载；问题解决后运行：wxmp download ${rows.map((x) => x.review_id).join(" ")}`);
+    const ids = rows.filter((x) => x.review_id).map((x) => x.review_id);
+    const links = rows.filter((x) => !x.review_id).map((x) => x.link);
+    const next = [ids.length && `wxmp download ${ids.join(" ")}`, links.length && `wxmp fetch ${links.join(" ")}`].filter(Boolean);
+    if (next.length) out(`停下前已解析好 ${rows.length} 个链接，还没下载；问题解决后运行：${next.join("，再运行 ")}`);
     throw e;
   }
   if (rows.length) {
-    const t = await downloadMany(store, rows, { images: o.images, limit: rows.length, delay: Number(o.delay ?? 8), force: o.force, label: "fetch" });
+    const t = await downloadMany(store, rows, { ...downloadOptions(o), limit: rows.length, label: "fetch" });
     out(`下载结果：${summarize(t)}`);
     if (incomplete(t)) bad += 1;
+    if (bad) process.exitCode = 1;
+    remindWeread(t);
   }
   if (bad || !rows.length) process.exitCode = 1;
 }
@@ -1347,10 +1712,10 @@ async function cmdExport(store, args, o) {
   const header = ["公众号", "发布时间(北京)", "收录时间(北京)", "抓取时间(北京)", "标题", "状态", "正文字数", "图片数", "本地文件", "原文链接", "短链接", "摘要", "reviewId", "说明"];
   const lines = [header.map(csvCell).join(",")];
   for (const r of rows) {
-    const { longUrl, shortUrl } = articleLinks(r.review_id, r.doc_url);
+    const { longUrl, shortUrl, rawLong } = articleLinks(r.review_id, r.doc_url);
     const local = r.md_path ? relPath(r.md_path) : "";
     lines.push(
-      [accountName(store, r.account_id), bj(r.pub_time), bj(r.list_time), bjIso(r.fetched_at), r.title, r.status, r.body_chars, r.images, local, longUrl, shortUrl, r.abstract, r.review_id, r.error]
+      [accountName(store, r.account_id), bj(r.pub_time), bj(r.list_time), bjIso(r.fetched_at), r.title, r.status, r.body_chars, r.images, local, longUrl || shortUrl || rawLong || r.doc_url, shortUrl, r.abstract, r.review_id, r.error]
         .map(csvCell)
         .join(","),
     );
@@ -1390,7 +1755,7 @@ async function cmdList(store, args, o) {
   for (const r of rows) {
     const why = r.status === "failed" && r.error ? `  ← ${clip(r.error, 40)}` : "";
     out(`${pad(bj(r.list_time ?? r.pub_time), 18)}${pad(r.status, 8)}${pad(accountLabel(store, r.account_id, 8), 20)}${clip(r.title, 48)}${why}`);
-    showLinks(r);
+    showLinks(r, o["resolve-links"]);
   }
   out("（时间：收录时间；没有收录时间的用发布时间）");
 }
@@ -1520,6 +1885,7 @@ const OPTIONS = {
   limit: { type: "string" },
   delay: { type: "string" },
   "page-delay": { type: "string" },
+  "max-wait": { type: "string" },
   review: { type: "string", multiple: true },
   status: { type: "string" },
   out: { type: "string" },
@@ -1533,16 +1899,16 @@ const ALLOWED = {
   login: [],
   search: ["resolve-links", "refresh", "top", "max-idx"],
   watch: ["name"],
-  sync: ["resolve-links", "account", "days", "since", "max-pages", "download", "images", "limit", "delay", "page-delay", "force"],
-  download: ["account", "review", "status", "since", "limit", "images", "delay", "force"],
-  fetch: ["images", "delay", "force"],
+  sync: ["resolve-links", "account", "days", "since", "max-pages", "download", "images", "limit", "delay", "page-delay", "max-wait", "force"],
+  download: ["account", "review", "status", "since", "limit", "images", "delay", "max-wait", "force"],
+  fetch: ["images", "delay", "max-wait", "force"],
   list: ["resolve-links", "account", "top", "status", "since"],
   export: ["resolve-links", "account", "since", "status", "out"],
   status: ["account"],
   refix: ["account", "review", "images", "force"],
   import: ["force"],
 };
-const INTEGER = { top: [1, 1000], "max-idx": [0, 1e9], days: [1, 3650], "max-pages": [1, 200], limit: [1, 1000] };
+const INTEGER = { top: [1, 1000], "max-idx": [0, 1e9], days: [1, 3650], "max-pages": [1, 200], limit: [1, 100000], "max-wait": [0, 1440] };
 const SECONDS = { delay: [0, 600], "page-delay": [0, 600] };
 const STATUSES = new Set(["new", "ok", "fixed", "short", "partial", "failed"]);
 const REVIEW_ID = /^MP_WXS_\d+_[A-Za-z0-9_~-]+$/;

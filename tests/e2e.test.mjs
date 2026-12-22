@@ -169,7 +169,7 @@ test("partial and table articles", async () => {
 });
 
 test("risk control stops the run with exit 2 and leaves articles untouched", async () => {
-  for (const [fail, hint] of [["-2041", /人机验证/], ["-2010", /限流/], ["CHALLENGE", /反爬|验证/]]) {
+  for (const [fail, hint] of [["-2041", /人机验证/], ["-2010", /限流/]]) {
     const r = await S.run(["download", "--account", "MP_WXS_1001", "--limit", "3", ...DL], { WXMP_MOCK_FAIL: fail, WXMP_MOCK_FAIL_ON: "read-article" });
     assert.equal(r.code, 2, `${fail}: ${r.all}`);
     assert.match(r.err, /已停止/);

@@ -32,6 +32,7 @@ export function sandbox(extraEnv = {}) {
     WEREAD_CONFIG_DIR: join(dir, "weread-config"),
     WXMP_WEREAD_API: "http://127.0.0.1:9",
     WXMP_WEREAD_ARTICLE_ORIGIN: "http://127.0.0.1:9",
+    WXMP_MINUTE_MS: "20",
     NODE_NO_WARNINGS: "1",
     ...extraEnv,
   });
