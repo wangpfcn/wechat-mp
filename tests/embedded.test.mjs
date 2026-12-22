@@ -600,6 +600,61 @@ test("sync --download: when WeRead refuses the list, what is already listed is d
   }
 });
 
+test("a sync of all accounts that was cut short goes on with the ones it did not get to", async () => {
+  const t = await setup();
+  try {
+    const [a, b, c, d] = [ACCOUNT, "MP_WXS_7002", "MP_WXS_7003", "MP_WXS_7004"];
+    for (const [i, id] of [a, b, c, d].entries()) await t.S.run(["watch", "add", id, "--name", "ABCD"[i]]);
+    /** Runs sync, with WeRead wanting a verification at one account, and says which accounts it was asked about. */
+    const sync = async (args, refusedAt) => {
+      t.api.state.fail = refusedAt ? { path: "/mp/chapters", errCode: -2041, errMsg: "need verify", when: (q) => q.bookId === refusedAt } : null;
+      const from = t.api.seen("/mp/chapters").length;
+      const r = await t.S.run(["sync", ...args, ...FAST]);
+      return { ...r, ids: [...new Set(t.api.seen("/mp/chapters").slice(from).map((x) => x.query.bookId))] };
+    };
+    const change = (sql, ...p) => {
+      const db = new DatabaseSync(join(t.S.env.WXMP_HOME, "wxmp.db"));
+      db.prepare(sql).run(...p);
+      db.close();
+    };
+
+    const cut = await sync([], c);
+    assert.equal(cut.code, 2, cut.all);
+    assert.deepEqual(cut.ids, [a, b, c]);
+    assert.match(cut.out, /还有 2 个号没更新完。.*再运行同一条命令.*已经更新完的 2 个不再问/);
+    // asking about one account is a matter of its own
+    assert.deepEqual((await sync(["--account", a])).ids, [a]);
+    // the rest, and what the finished accounts still have to download
+    change("delete from articles where review_id not in (select review_id from articles order by list_time desc limit 2)");
+    const rest = await sync(["--download"]);
+    assert.equal(rest.code, 0, rest.all);
+    assert.match(rest.out, /接着上次没更新完的来：2 个号上次已经更新完，这次不再问；还剩 2 个/);
+    assert.deepEqual(rest.ids, [c, d]);
+    assert.deepEqual(t.S.q("select account_id, status from articles").map((x) => ({ ...x })), Array(2).fill({ account_id: a, status: "ok" }), rest.all);
+    // that round is over: the next one asks about every account again, the longest not updated first
+    for (const [i, id] of [c, d, a, b].entries()) change("update accounts set last_sync=? where account_id=?", `2020-01-0${i + 1}T00:00:00+08:00`, id);
+    const next = await sync([]);
+    assert.deepEqual(next.ids, [c, d, a, b]);
+    assert.doesNotMatch(next.out, /接着上次/);
+
+    // a long list comes last, so that a refusal there costs the others nothing
+    await sync(["--account", a, "--since", "2020-01-01", "--max-pages", "1"]);
+    const long = await sync([], a);
+    assert.equal(long.code, 2);
+    assert.equal(long.ids.at(-1), a);
+    assert.equal(long.ids.length, 4);
+    assert.match(long.out, /还有 1 个号没更新完。.*已经更新完的 3 个不再问/);
+    // another window is another question, and after some hours there may be new articles everywhere
+    assert.equal((await sync(["--days", "2"], d)).ids.length, 3);
+    assert.equal((await sync(["--days", "2"])).ids.length, 2, "goes on as well");
+    await sync([], a);
+    change("update meta set value=json_set(value,'$.at',?)", new Date(Date.now() - 7 * 3_600_000).toISOString());
+    assert.equal((await sync([])).ids.length, 4);
+  } finally {
+    await t.done();
+  }
+});
+
 test("a paid article waits for WeRead; the others do not wait for it", async () => {
   const { api, S, done } = await setup();
   try {

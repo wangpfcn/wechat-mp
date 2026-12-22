@@ -16,7 +16,7 @@ import { jsContentFragment, fragmentToMarkdown, markdownTextLength, libraryBlobP
 import { markdownInfo } from "./lib/markdown.mjs";
 import { bj, bjIso, toBjIso, parseDate, safeName, ridTag, pad, clip, sleep } from "./lib/util.mjs";
 
-export const VERSION = "0.1.6";
+export const VERSION = "0.1.7";
 const SKILL_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 const HELP = `wxmp ${VERSION} — 公众号搜索 / 追踪 / 下载（经微信读书，只读）
@@ -70,7 +70,7 @@ function hintFor(err, inDoctor = false) {
   if (inDoctor && (code === "PARSE" || code === "SPAWN")) {
     return "微信读书接口返回的内容和预期不一样：稍后再试；一直这样说明微信读书改了接口，本工具需要更新。";
   }
-  if (code === -2041) return "微信读书要求人机验证：用手机打开微信读书 App 随便搜一下，完成滑块/验证码后再运行。";
+  if (code === -2041) return "微信读书要求人机验证：用手机打开微信读书 App 随便搜一下，完成滑块/验证码后再运行。验证过了还是这样，不用反复验证，过几个小时再运行。";
   if (code === -2010) return "服务端限流：等几个小时再运行，不要重试。";
   if (code === "AUTH") return "没有登录或登录已失效：在自己的终端里运行 wxmp login，用微信扫码。";
   if (code === "NO_WEREAD") {
@@ -1318,12 +1318,39 @@ async function syncAccount(store, account, o) {
   return { added, pages, pagesA, pagesB, cutoff, complete, maxPages, cappedInA, emptyList, resumePage: Math.floor(resumeAt / 50) + 1 };
 }
 
+/** For how long a sync of all accounts that was cut short is taken up again, counted from its start. */
+const ROUND_HOURS = 6;
+
+/**
+ * The accounts a sync of everything has to ask. When the last one was cut short (WeRead wanted a
+ * verification, the terminal was closed), that is only what it did not get to: asking the finished
+ * accounts again would find nothing and be so many more requests to WeRead.
+ */
+function syncRound(store, o) {
+  const watched = store.watchedToSync();
+  const range = `${o.days ?? ""}/${o.since ?? ""}`;
+  const last = store.getMeta("sync_round");
+  if (last?.range === range && Date.now() - Date.parse(last.at) < ROUND_HOURS * 3_600_000) {
+    const accounts = watched.filter((a) => !last.done.includes(a.account_id));
+    const done = watched.filter((a) => last.done.includes(a.account_id)).map((a) => a.account_id);
+    if (accounts.length) return { at: last.at, range, done, accounts };
+  }
+  return { at: new Date().toISOString(), range, done: [], accounts: watched };
+}
+
 async function cmdSync(store, args, o) {
   if (args.length) throw new UsageError(`多余的参数：${args.join(" ")}`);
   const forDownload = ["limit", "images", "force", "max-wait"].filter((k) => o[k] !== undefined);
   if (forDownload.length && !o.download) throw new UsageError(`sync 的 ${forDownload.map((k) => `--${k}`).join("、")} 只在加了 --download 时有用（运行 help 查看用法）`);
-  const accounts = o.account ? [store.getAccount(o.account) ?? { account_id: o.account }] : store.watched();
+  const round = o.account ? undefined : syncRound(store, o);
+  const accounts = round?.accounts ?? [store.getAccount(o.account) ?? { account_id: o.account }];
   if (!accounts.length) return out("没有关注的号。先 `watch add <号ID>`，或用 --account 指定。");
+  if (round?.done.length) out(`接着上次没更新完的来：${round.done.length} 个号上次已经更新完，这次不再问；还剩 ${accounts.length} 个。`);
+  // Said when WeRead cut the listing short, right before what to do about it.
+  const sayLeft = () => {
+    const left = accounts.filter((a) => !round?.done.includes(a.account_id)).length;
+    if (round?.done.length) out(`\n还有 ${left} 个号没更新完。照下面的提示处理好，6 小时内再运行同一条命令，就只更新这些号，已经更新完的 ${round.done.length} 个不再问。`);
+  };
   const synced = [];
   let failures = 0;
   let stopped; // WeRead stopped the listing (verification, rate limit, login, …)
@@ -1336,7 +1363,10 @@ async function cmdSync(store, args, o) {
       if (e instanceof StopRun || (e instanceof WereadError && isFatal(e))) {
         // The articles listed so far do not need WeRead any more: get them first, then say what is
         // wrong, so that whoever has to verify comes back to finished downloads.
-        if (!o.download) throw e;
+        if (!o.download) {
+          sayLeft();
+          throw e;
+        }
         stopped = e;
         if (e instanceof WereadError) refusal ??= e;
         out(`文章列表同步到第 ${i + 1} 个号停下了：${e instanceof StopRun ? e.message.split("\n")[0].replace(/^已停止（[^）]*）：/, "") : stopText(e)}\n先把已经在列表里的文章下完，最后再说怎么处理。`);
@@ -1349,6 +1379,10 @@ async function cmdSync(store, args, o) {
       continue;
     }
     synced.push(acc.account_id);
+    if (round && r.complete) {
+      round.done.push(acc.account_id);
+      store.setMeta("sync_round", { at: round.at, range: round.range, done: round.done });
+    }
     if (o["resolve-links"]) {
       const rows = store.all("select * from articles where account_id=? and list_time>=? order by list_time desc", acc.account_id, r.cutoff);
       await resolveLinks(store, rows, Number(o.delay ?? ARTICLE_DELAY));
@@ -1364,7 +1398,9 @@ async function cmdSync(store, args, o) {
       out(`  已翻满 ${r.maxPages} 页，还没到截止日 ${bj(r.cutoff, false)}。下次 sync 会从第 ${r.resumePage} 页附近接着补；想一次补完可以加大 --max-pages。`);
     }
   }
-  const ids = stopped ? accounts.map((a) => a.account_id) : synced;
+  if (round && !stopped) store.setMeta("sync_round", undefined); // every account has had its turn
+  // The accounts an earlier part of the round finished may still have articles to download.
+  const ids = [...new Set([...(round?.done ?? []), ...(stopped ? accounts.map((a) => a.account_id) : synced)])];
   if (o.download && ids.length) {
     const rows = pending(store, `account_id in (${ids.map(() => "?").join(",")})`, ids);
     if (rows.length) {
@@ -1374,6 +1410,7 @@ async function cmdSync(store, args, o) {
         t = await downloadMany(store, rows, { ...downloadOptions(o), label: "sync" });
       } catch (e) {
         // Both stopped: what the user has to do for WeRead must not get lost behind the other.
+        if (stopped) sayLeft();
         if (stopped && e instanceof StopRun) throw new StopRun(`${e.message}\n另外，${stopped instanceof StopRun ? stopped.message : `${stopText(stopped)}\n${hintFor(stopped)}`}`);
         throw e;
       }
@@ -1382,7 +1419,10 @@ async function cmdSync(store, args, o) {
       if (!stopped) remindWeread(t);
     } else out("\n没有未下载的文章。");
   }
-  if (stopped) throw stopped;
+  if (stopped) {
+    sayLeft();
+    throw stopped;
+  }
   if (failures) process.exitCode = 1;
 }
 

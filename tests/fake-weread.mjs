@@ -34,7 +34,8 @@ export function writeLogin(configDir, credentials = {}) {
  * Start the stand-in. `state` can be changed by a test while it runs:
  *   accessToken / refreshToken  what the server currently accepts
  *   rotate                      a mint also issues a new refresh token
- *   fail                        { path, errCode, errMsg } answers that route with a business error
+ *   fail                        { path, errCode, errMsg } answers that route with a business error;
+ *                               with when: (query) => boolean, only the requests it is true for
  *   refuse                      () => boolean: send every article request to the verification
  *   drop                        (path) => boolean: break the connection instead of answering
  *   paid                        the body /mp/getpaidinfo answers with (default: HTTP 401 whatever the token,
@@ -106,7 +107,7 @@ export async function fakeWeread() {
     const valid = req.headers.accesstoken === state.accessToken && req.headers.vid === state.vid;
     if (url.pathname === "/mp/getpaidinfo" && !(valid && (state.paid || state.fail?.path === url.pathname))) return send(res, 401, { errcode: -2012, errlog: "", errmsg: "登录超时" });
     if (!valid) return send(res, 200, { errCode: -2012, errMsg: "登录超时" });
-    if (state.fail?.path === url.pathname) return send(res, 200, { errCode: state.fail.errCode, errMsg: state.fail.errMsg ?? "simulated" });
+    if (state.fail?.path === url.pathname && (!state.fail.when || state.fail.when(q))) return send(res, 200, { errCode: state.fail.errCode, errMsg: state.fail.errMsg ?? "simulated" });
     if (url.pathname === "/shelf/sync") return send(res, 200, { books: [] });
     if (url.pathname === "/store/search") {
       const books = [];
@@ -122,7 +123,7 @@ export async function fakeWeread() {
     }
     if (url.pathname === "/mp/chapters") {
       const offset = Number(q.offset ?? 0);
-      const data = pushes
+      const data = (q.bookId === ACCOUNT ? pushes : []) // any other account is one without articles
         .slice(offset, offset + Number(q.count))
         .filter((p) => !p.hole)
         .map((p) => ({ reviewId: p.reviewId, createTime: p.createTime, mpInfo: { title: p.title, pic_url: "", payType: p.payType } }));

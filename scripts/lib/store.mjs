@@ -59,6 +59,10 @@ create table if not exists searches (
   page_start  integer not null default 0,
   next_idx    integer
 );
+create table if not exists meta (
+  key         text primary key,    -- sync_round: how far a sync of all accounts has got
+  value       text
+);
 `;
 
 export const nowIso = () => toBjIso();
@@ -172,6 +176,25 @@ class Store {
 
   watched() {
     return this.db.prepare("select * from accounts where watch=1 order by name").all();
+  }
+
+  /**
+   * The watched accounts in the order to ask WeRead about them: the longest not updated first, and
+   * those with many pages to read last, so that a refusal in the middle of them costs the others nothing.
+   */
+  watchedToSync() {
+    return this.db.prepare("select * from accounts where watch=1 order by pending_cutoff is not null, last_sync is null, last_sync, name").all();
+  }
+
+  /** A value kept from one run to the next. */
+  getMeta(key) {
+    const row = this.db.prepare("select value from meta where key=?").get(key);
+    return row && JSON.parse(row.value);
+  }
+
+  setMeta(key, value) {
+    if (value === undefined) this.db.prepare("delete from meta where key=?").run(key);
+    else this.db.prepare("insert or replace into meta(key,value) values(?,?)").run(key, JSON.stringify(value));
   }
 
   touchSync(accountId) {
