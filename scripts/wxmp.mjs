@@ -4,6 +4,8 @@
 import { articleLinks, reviewIdOf } from "./lib/links.mjs";
 import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
+import net from "node:net";
+import tls from "node:tls";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, statSync, readdirSync, rmSync, renameSync, copyFileSync, openSync, writeSync, closeSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { join, dirname, basename, relative, resolve, sep } from "node:path";
@@ -14,7 +16,7 @@ import { jsContentFragment, fragmentToMarkdown, markdownTextLength, libraryBlobP
 import { markdownInfo } from "./lib/markdown.mjs";
 import { bj, bjIso, toBjIso, parseDate, safeName, ridTag, pad, clip, sleep } from "./lib/util.mjs";
 
-export const VERSION = "0.1.5";
+export const VERSION = "0.1.6";
 const SKILL_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 const HELP = `wxmp ${VERSION} — 公众号搜索 / 追踪 / 下载（经微信读书，只读）
@@ -33,7 +35,7 @@ const HELP = `wxmp ${VERSION} — 公众号搜索 / 追踪 / 下载（经微信�
                                                   只看某号最新：sync --account 号 --days 1
   download [--account 号] [--since YYYY-MM-DD] [--limit N] [--images] [--status ...]
                                                   下载还没下的正文，上次因验证、断网没下成的自动带上
-  download <文章ID> ... [--images]                 下载指定的文章（默认每篇间隔 2 秒、每次最多 500 篇）
+  download <文章ID> ... [--images]                 下载指定的文章（默认每篇间隔 2 秒）
                                                   文章 ID 也可写 --review ID；指定了 ID 就不能再用 --account/--status/--since
   fetch <文章链接> ... [--images]                  按链接直接下载（不用先搜、不用关注；短链接最省请求）
   list [--account 号] [--top N] [--status ...] [--since YYYY-MM-DD]
@@ -116,6 +118,7 @@ const ARTICLE_ERRORS = {
   SOURCE_REDIRECT_INVALID: "原文链接被转到了别的地址，没有下载",
   SOURCE_REDIRECT_LIMIT: "原文链接转了太多次，没有下载",
   ARTICLE_UNAVAILABLE: "原文暂时无法读取",
+  NETWORK: "连不上微信读书（网络不通或超时）",
 };
 // What a failed article means for the rest of a batch. GONE is final: the author deleted or hid it. Like
 // "no such article" it is an answer, so the way is clear for the others. A refusal (verification) and a
@@ -125,7 +128,7 @@ const GONE = new Set(["SOURCE_REMOVED", "SOURCE_PRIVATE", "SOURCE_NOTICE"]);
 const ANSWERED = new Set([...GONE, "SOURCE_NOT_FOUND"]);
 // Being sent somewhere unknown counts as a refusal too: a new kind of block would look just like that.
 const REFUSED = new Set(["SOURCE_WECHAT_CHALLENGE", "SOURCE_UNEXPECTED", "SOURCE_REDIRECT_INVALID", "SOURCE_REDIRECT_LIMIT"]);
-const OFFLINE = new Set(["SOURCE_TIMEOUT", "SOURCE_FETCH_FAILED", "SOURCE_HTTP_ERROR", "SOURCE_BUSY"]);
+const OFFLINE = new Set(["SOURCE_TIMEOUT", "SOURCE_FETCH_FAILED", "SOURCE_HTTP_ERROR", "SOURCE_BUSY", "NETWORK"]);
 /** SQL for the articles a download takes up again by itself: the reasons above, as stored. */
 const RETRY_LATER = `(status='failed' and error in (${[...REFUSED, ...OFFLINE].map((c) => `'${ARTICLE_ERRORS[c]}'`).join(",")}))`;
 
@@ -136,7 +139,7 @@ const RETRY_LATER = `(status='failed' and error in (${[...REFUSED, ...OFFLINE].m
 function describeUnknown(e) {
   const msg = e?.message ?? String(e);
   if (!(e instanceof WereadError) || OWN_CODES.has(e.code)) return msg;
-  if (e.code === "NETWORK") return "连不上微信读书（网络不通或超时）";
+  if (e.code === "NETWORK") return ARTICLE_ERRORS.NETWORK;
   if (/non-JSON/.test(msg)) return "收到的不是微信读书的数据（可能被上网登录页或代理拦住了）";
   if (typeof e.code === "number") return `微信读书接口报错（代码 ${e.code}），原始信息：${clip(msg, 100)}`;
   if (/^微信读书接口异常退出/.test(msg)) return `${msg}；先运行 wxmp doctor 检查`;
@@ -498,7 +501,7 @@ const isUnknownError = (e) => e instanceof WereadError && ARTICLE_ERRORS[e.code]
 
 // Seconds between two articles, and how long a minute and a second of waiting are (the tests shorten them).
 const ARTICLE_DELAY = 2;
-const LIMIT = 500; // articles per run, unless --limit says otherwise
+const LINKS_PER_RUN = 500; // long links looked up in one run (--resolve-links)
 const MINUTE = Number(process.env.WXMP_MINUTE_MS ?? 60_000);
 const SECOND = MINUTE / 60;
 
@@ -644,6 +647,10 @@ async function downloadOne(store, row, { images, gapMs = 1500, force = false }) 
   const external = wereadSource() === "external";
   const viaWeread = external || row.pay_type === 2;
   const { shortUrl } = articleLinks(row.review_id, row.link);
+  // Only this article needs WeRead: it waits for the next run, the others go on.
+  const later = () => ({ status: row.status ?? "new", waits: true, error: `${row.pay_type === 2 ? "付费文章" : "这篇"}要先问微信读书，现在问不了` });
+  // The purchase check is asked with the article, even when its long link is known already.
+  if (row.pay_type === 2 && !external && refusal) return later();
   let link = viaWeread || !shortUrl ? row.doc_url : undefined;
   let pubTime = row.pub_time;
   let accName;
@@ -653,8 +660,7 @@ async function downloadOne(store, row, { images, gapMs = 1500, force = false }) 
     try {
       rv = askWeread(["review", "single", row.review_id]);
     } catch (e) {
-      // Only this article needs WeRead: it waits for the next run, the others go on.
-      if (WEREAD_REFUSAL.has(e.code)) return { status: row.status ?? "new", waits: true, error: `${row.pay_type === 2 ? "付费文章" : "这篇"}要先问微信读书，现在问不了` };
+      if (WEREAD_REFUSAL.has(e.code)) return later();
       if (isFatal(e)) failLoud(e, `review single ${row.review_id}`);
       return fail(articleError(e), e);
     }
@@ -682,6 +688,10 @@ async function downloadOne(store, row, { images, gapMs = 1500, force = false }) 
     const options = external ? [] : [...(row.review_id ? ["--review-id", row.review_id] : []), ...(Number.isInteger(row.pay_type) ? ["--pay-type", String(row.pay_type)] : [])];
     ({ j, link } = await readArticle(store, row, { link, shortUrl, options }));
   } catch (e) {
+    if (row.pay_type === 2 && !external && WEREAD_REFUSAL.has(e.code)) {
+      refusal ??= e; // by the purchase check, the only question to WeRead in there
+      return later();
+    }
     if (isFatal(e) && !REFUSED.has(e.code)) failLoud(e, `原文 ${link ?? shortUrl}`);
     // The notice does not say why, and "gone" is final: believe it only while other articles come through.
     if (e.code === "SOURCE_NOTICE" && !othersPass(store)) e.code = "SOURCE_UNEXPECTED";
@@ -764,8 +774,28 @@ function summarize(t) {
  */
 const incomplete = (t) => Boolean(t.failed || t.kept || t.later || t.imgFailed);
 
+/**
+ * Is there a way to the article host at all? A handshake only, nothing is asked of WeChat. TLS and not
+ * just a connection: a local proxy or tunnel accepts those while the network behind it is down.
+ */
+function networkUp() {
+  const { protocol, hostname, port } = new URL(process.env.WXMP_WEREAD_ARTICLE_ORIGIN || "https://mp.weixin.qq.com");
+  const secure = protocol === "https:";
+  return new Promise((resolve) => {
+    const to = { host: hostname, port: Number(port) || (secure ? 443 : 80), autoSelectFamilyAttemptTimeout: 2000 };
+    const socket = secure ? tls.connect({ ...to, servername: hostname }) : net.connect(to);
+    const end = (up) => {
+      socket.destroy();
+      resolve(up);
+    };
+    socket.setTimeout(10_000, () => end(false));
+    socket.on("error", () => end(false));
+    socket.once(secure ? "secureConnect" : "connect", () => end(true));
+  });
+}
+
 // Minutes to wait before going on by itself, one after the other, while nothing gets through.
-const PAUSES = { refused: [5, 15, 30, 60], offline: [1, 3, 10, 30] };
+const PAUSES = { refused: [5, 15, 30, 60], offline: [1, 3, 10, 30, 60] };
 // How many articles in a row have to fail before it is taken for everybody's problem, not theirs.
 const IN_A_ROW = { refused: 2, offline: 3 };
 const GONE_IN_A_ROW = 5;
@@ -805,6 +835,22 @@ async function downloadMany(store, rows, { images, limit, delay, force = false, 
     }
     const minutes = PAUSES[why][step[why]++];
     if (minutes === undefined || waited + minutes > maxWait) return false;
+    if (why === "offline" && !(await networkUp())) {
+      // No network at all: look every half minute, so that an outage costs little more than it lasts. This
+      // can only end the pause early: where the look itself is wrong (articles come by way of a proxy, say),
+      // the articles are tried again after the same time as ever.
+      out(`      网络断了：每半分钟看一次，通了马上接着下，最迟 ${minutes} 分钟后再试，不用管它`);
+      const from = Date.now();
+      const spent = () => Math.min(minutes, (Date.now() - from) / MINUTE); // a computer that was asleep has not been waiting
+      let up = false;
+      while (!up && spent() < minutes) {
+        await sleep(Math.min(MINUTE / 2, (minutes - spent()) * MINUTE));
+        up = await networkUp();
+      }
+      if (up) out("      网络恢复了，接着下");
+      waited += spent();
+      return (rested = true);
+    }
     waited += minutes;
     out(`      ${why === "refused" ? `${error}，几种方式都不行` : `网络不通（${clip(error, 40)}）`}：先等 ${minutes} 分钟，北京时间 ${bj(Math.floor((Date.now() + minutes * MINUTE) / 1000)).slice(11)} 自动接着下，不用管它`);
     await sleep(minutes * MINUTE);
@@ -833,7 +879,7 @@ async function downloadMany(store, rows, { images, limit, delay, force = false, 
   const giveUp = (why, error) => {
     const left = queue.length + aside.length;
     out(`下载结果：${summarize(tally)}${left ? `，还剩 ${left} 篇没下` : ""}`);
-    const spent = waited ? `等了 ${waited} 分钟后仍然不行` : "没有等待（--max-wait 不允许）";
+    const spent = waited ? `等了 ${Math.max(1, Math.round(waited))} 分钟后仍然不行` : "没有等待（--max-wait 不允许）";
     if (why === "refused") throw new StopRun(`已停止（${label}）：${error}，${spent}。\n过几个小时再运行同一条命令，会从没下的接着下。急着看的文章，用短链接在浏览器里打开。`);
     throw new StopRun(`已停止（${label}）：打不开原文，${spent}，最后一次：${clip(error, 80)}\n检查网络后再运行同一条命令，会从没下的接着下。`);
   };
@@ -859,7 +905,8 @@ async function downloadMany(store, rows, { images, limit, delay, force = false, 
       throw e;
     }
     const why = r.refused ? "refused" : r.offline ? "offline" : undefined;
-    if (why && !job.again) {
+    // The second failure is taken for the article's own, unless nothing else gets through just now either.
+    if (why && (!job.again || othersPass(store) === false)) {
       last = { why, error: r.error };
       smooth = 0;
       row[why] += 1;
@@ -900,8 +947,8 @@ async function downloadMany(store, rows, { images, limit, delay, force = false, 
     }
     if (through || r.answered) {
       last = undefined;
-      row.refused = row.offline = 0;
-      if (++smooth >= 30) step.refused = step.offline = 0;
+      row.refused = row.offline = step.offline = 0;
+      if (++smooth >= 30) step.refused = 0;
     }
     if (streak >= 3) {
       out(`下载结果：${summarize(tally)}`);
@@ -941,9 +988,9 @@ function showLinks(row, long = false) {
 async function resolveLinks(store, rows, pause = ARTICLE_DELAY) {
   const ask = (link) => runWeread(["public-accounts", "read-article", link, "--form", "json", "--as", "eink"]).longUrl;
   const missing = rows.filter((r) => !articleLinks(r.review_id, r.doc_url).longUrl);
-  const todo = missing.slice(0, LIMIT);
+  const todo = missing.slice(0, LINKS_PER_RUN);
   let offline = 0;
-  if (todo.length < missing.length) out(`长链接一次最多查 ${LIMIT} 篇，还有 ${missing.length - todo.length} 篇没查；短链接不受影响。`);
+  if (todo.length < missing.length) out(`长链接一次最多查 ${LINKS_PER_RUN} 篇，还有 ${missing.length - todo.length} 篇没查；短链接不受影响。`);
   for (const [i, row] of todo.entries()) {
     if (i) await sleep(pause * 1000);
     const { shortUrl, rawLong } = articleLinks(row.review_id, row.doc_url);
@@ -1365,7 +1412,7 @@ function pending(store, where = "1", params = []) {
   return store.all(`select * from articles where (status='new' or ${RETRY_LATER}) and ${TRACKED} and ${where} order by status='failed', ${ARTICLE_TIME} desc`, ...params);
 }
 
-const downloadOptions = (o) => ({ images: o.images, limit: Number(o.limit ?? LIMIT), delay: Number(o.delay ?? ARTICLE_DELAY), force: o.force, maxWait: Number(o["max-wait"] ?? MAX_WAIT) });
+const downloadOptions = (o) => ({ images: o.images, limit: Number(o.limit ?? Infinity), delay: Number(o.delay ?? ARTICLE_DELAY), force: o.force, maxWait: Number(o["max-wait"] ?? MAX_WAIT) });
 
 async function cmdDownload(store, args, o) {
   // Article IDs may also be given as plain arguments: download ID1 ID2 ...
@@ -1435,7 +1482,7 @@ async function cmdFetch(store, urls, o) {
         if (/no review ID/i.test(e.message)) out(`微信读书没有收录这篇：${url}\n  有它的短链接（https://mp.weixin.qq.com/s/… 这种）就改用短链接，没收录也能抓。`);
         else out(`解析失败：${clip(articleError(e), 80)}  ${url}`);
         // "not indexed" is a known per-link answer: it neither counts nor resets the streak
-        if (!/no review ID/i.test(e.message) && isUnknownError(e)) streak += 1;
+        if (!/no review ID/i.test(e.message) && (isUnknownError(e) || OFFLINE.has(e.code))) streak += 1;
         if (streak >= 3) throw new StopRun(`已停止（fetch）：微信读书接口连续 3 个链接返回无法识别的错误，最后一次：${clip(articleError(e), 80)}\n先运行 wxmp doctor 检查；问题不在单个链接，继续只会全部失败。`);
         continue;
       }

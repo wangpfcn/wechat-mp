@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { sandbox } from "./helpers.mjs";
 import { fakeWeread, writeLogin, idOf, pathOf, shortOf, ACCOUNT, ACCOUNT_NAME, CAPTCHA } from "./fake-weread.mjs";
 
@@ -339,6 +340,23 @@ test("a single article that is refused is waited for too", async () => {
   }
 });
 
+test("everything that is left is taken up in one run, however much it is", async () => {
+  const t = await listed(1);
+  try {
+    const db = new DatabaseSync(join(t.S.env.WXMP_HOME, "wxmp.db"));
+    db.exec(`with recursive n(i) as (select 1 union all select i + 1 from n where i < 500)
+      insert into articles (review_id, account_id, title, list_time) select account_id || printf('_%022d', i), account_id, title, list_time - i from articles, n`);
+    db.close();
+    t.api.state.refuse = () => true; // so that it ends at once
+    const all = await t.get("--max-wait", "0");
+    assert.match(all.out, /下载结果：没有处理任何文章，还剩 501 篇没下/, all.all);
+    const some = await t.get("--max-wait", "0", "--limit", "3");
+    assert.match(some.out, /共 501 篇待下载，本次只下 3 篇（--limit 可调）[\s\S]*还剩 3 篇没下/);
+  } finally {
+    await t.done();
+  }
+});
+
 test("the network goes down for a while: retried on the spot, waited out, and finished", async () => {
   const t = await listed(6);
   try {
@@ -353,6 +371,34 @@ test("the network goes down for a while: retried on the spot, waited out, and fi
     const again = await t.S.run(["download", idOf(0), "--force", "--delay", "0"]);
     assert.equal(again.code, 0, again.all);
     assert.doesNotMatch(again.out, /先放下|先等/);
+  } finally {
+    await t.done();
+  }
+});
+
+test("the network is down altogether: looked at every half minute, and on with it as soon as it is back", async () => {
+  const t = await listed(5);
+  const get = (onOut, ...more) => t.S.run(["download", "--account", ACCOUNT, "--delay", "0", ...more], { WXMP_MINUTE_MS: "1000" }, onOut);
+  const pauses = (out) => [...out.matchAll(/网络断了：每半分钟看一次，通了马上接着下，最迟 (\d+) 分钟后再试/g)].map((m) => m[1]);
+  try {
+    t.api.down();
+    const stop = await get(undefined, "--limit", "1", "--max-wait", "1");
+    assert.equal(stop.code, 2, stop.all);
+    assert.deepEqual(pauses(stop.out), ["1"]);
+    assert.match(stop.err, /打不开原文，等了 1 分钟后仍然不行/);
+    // It comes back during the second pause, goes down again after an article and comes back once more.
+    const todo = [
+      [(out) => pauses(out).length === 2, () => t.api.up()],
+      [(out) => /\] ok /.test(out), () => t.api.down()],
+      [(out) => pauses(out).length === 3, () => t.api.up()],
+    ];
+    const r = await get((out) => {
+      if (todo.length && todo[0][0](out)) todo.shift()[1]();
+    });
+    assert.equal(r.code, 0, r.all);
+    assert.deepEqual(pauses(r.out), ["1", "3", "1"], "a pause ends by itself too, and what went well starts the count again");
+    assert.equal(r.out.match(/网络恢复了，接着下/g).length, 2, r.out);
+    assert.deepEqual(t.count(), { ok: 5 });
   } finally {
     await t.done();
   }
@@ -571,6 +617,72 @@ test("a paid article waits for WeRead; the others do not wait for it", async () 
   }
 });
 
+test("a paid article whose long link is known waits too, once WeRead has refused", async () => {
+  const { api, S, done } = await setup();
+  try {
+    for (const i of [1, 2]) api.pushes[i].payType = 2;
+    await S.run(["sync", "--account", ACCOUNT, "--days", "4", "--resolve-links", ...FAST]);
+    assert.ok(S.q("select doc_url from articles where pay_type=2").every((r) => /__biz=/.test(r.doc_url)), "their long links are stored");
+    const weread = () => paths(api.seen()).filter((p) => /^\/(mp\/getpaidinfo|review\/single)$/.test(p)).length;
+    // refused by the list: nothing else is asked of WeRead in this run
+    api.state.fail = { path: "/mp/chapters", errCode: -2041, errMsg: "need verify" };
+    let before = weread();
+    const r = await S.run(["sync", "--account", ACCOUNT, "--download", ...FAST]);
+    assert.equal(r.code, 2, r.all);
+    assert.equal(weread() - before, 0, r.all);
+    assert.match(r.out, /留到下次 2 篇/);
+    assert.deepEqual(S.q("select status from articles where pay_type=2").map((x) => x.status), ["new", "new"]);
+    // refused by the purchase check itself: the second paid article does not ask again, and none is filed as a preview
+    api.state.fail = { path: "/mp/getpaidinfo", errCode: -2041, errMsg: "need verify" };
+    before = weread();
+    const d = await S.run(["download", "--account", ACCOUNT, "--delay", "0"]);
+    assert.equal(d.code, 2, d.all);
+    assert.equal(weread() - before, 1, d.all);
+    assert.match(d.err, /人机验证/);
+    assert.deepEqual(S.q("select status from articles where pay_type=2").map((x) => x.status), ["new", "new"]);
+    // a login that is really lost cannot be renewed: the same
+    api.state.fail = null;
+    const login = [api.state.accessToken, api.state.refreshToken];
+    api.state.accessToken = api.state.refreshToken = "another";
+    const lost = await S.run(["download", "--account", ACCOUNT, "--delay", "0"]);
+    assert.equal(lost.code, 2, lost.all);
+    assert.match(lost.err, /有 2 篇要先问微信读书才能下：没有登录微信读书，或登录已失效/);
+    assert.deepEqual(S.q("select status from articles where pay_type=2").map((x) => x.status), ["new", "new"]);
+    // verified and logged in: both go through by themselves
+    [api.state.accessToken, api.state.refreshToken] = login;
+    const ok = await S.run(["download", "--account", ACCOUNT, "--delay", "0"]);
+    assert.equal(ok.code, 0, ok.all);
+    assert.deepEqual(S.q("select status from articles where pay_type=2").map((x) => x.status), ["partial", "partial"]);
+  } finally {
+    await done();
+  }
+});
+
+test("a connection that breaks while WeRead is asked about a paid article: asked again, no preview or failure for good", async () => {
+  const { api, S, done } = await setup();
+  try {
+    api.pushes[1].payType = 2;
+    api.state.paid = [{ ispaid: true, content: `<p>${"买过的全文。".repeat(50)}</p>` }];
+    await S.run(["sync", "--account", ACCOUNT, "--days", "3", ...FAST]);
+    const get = () => S.run(["download", "--account", ACCOUNT, "--delay", "0"]);
+    const paid = () => one(S, "select status, md_path from articles where review_id=?", idOf(1));
+    // its link cannot be looked up in this run
+    api.state.drop = (path) => path === "/review/single";
+    const no = await get();
+    assert.match(no.out, /failed\s+内置文章第59期\s+连不上微信读书（网络不通或超时）/);
+    assert.match(no.out, /下载结果：成功 2 篇、失败 1 篇/);
+    // the next one takes it up by itself; the purchase check breaks twice and is asked a third time
+    let left = 2;
+    api.state.drop = (path) => path === "/mp/getpaidinfo" && left-- > 0;
+    const r = await get();
+    assert.equal(r.code, 0, r.all);
+    assert.equal(paid().status, "ok", r.all);
+    assert.match(readFileSync(S.file(paid().md_path), "utf8"), /买过的全文/);
+  } finally {
+    await done();
+  }
+});
+
 test("an article that only talks about verification is an article, not risk control", async () => {
   const { api, S, done } = await setup();
   try {
@@ -617,8 +729,7 @@ test("a paid article: the purchase check is asked first, and its refusal leaves 
     const before = api.seen().length;
     const r = await S.run(["download", idOf(7), "--delay", "0"]);
     assert.equal(r.code, 0, r.all);
-    assert.deepEqual(api.seen().slice(before).map((c) => c.path), ["/review/single", "/mp/getpaidinfo", "/s"], "the route answers -2012 without that meaning a lost login");
-    assert.equal(api.state.mints, 0, "no token renewal for the paid route's -2012");
+    assert.deepEqual(api.seen().slice(before).map((c) => c.path), ["/review/single", "/mp/getpaidinfo", "/login", "/mp/getpaidinfo", "/s"], "still refused with a renewed token: not bought, which does not mean a lost login");
     assert.equal(one(S, "select status from articles where review_id=?", idOf(7)).status, "partial");
     assert.match(api.seen("/mp/getpaidinfo")[0].body.urls[0], /\/s\?__biz=/, "asked with the long link");
   } finally {
@@ -632,7 +743,7 @@ test("a paid article nothing was known about: its page says so, then the purchas
     api.pushes[8].payType = 2;
     const r = await S.run(["fetch", shortOf(8), "--delay", "0"]);
     assert.equal(r.code, 0, r.all);
-    assert.deepEqual(paths(api.seen()), [pathOf(8), "/review/single", "/mp/getpaidinfo", "/s"]);
+    assert.deepEqual(paths(api.seen()), [pathOf(8), "/review/single", "/mp/getpaidinfo", "/login", "/mp/getpaidinfo", "/s"]);
     assert.equal(one(S, "select status from articles where review_id=?", idOf(8)).status, "partial");
     // bought: the full text WeRead gives is the one that is kept
     api.pushes[9].payType = 2;
