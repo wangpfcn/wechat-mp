@@ -27,7 +27,7 @@
 
 | 必需 | 说明 |
 |---|---|
-| Node.js ≥ 22.13 | 唯一要装的软件，装法见下文“安装 Node.js”；Windows 用随附便携 Node 的发布包时也不用装。数据存在 Node 自带的 SQLite 里，不用另装数据库 |
+| Node.js ≥ 22.14 | 唯一要装的软件，装法见下文“安装 Node.js”；Windows 用随附便携 Node 的发布包时也不用装。数据存在 Node 自带的 SQLite 里，不用另装数据库 |
 | 微信账号 | `wxmp login` 在终端显示二维码，用手机微信扫码登录微信读书。不需要会员：公众号文章免费，付费文章只能拿到试读部分 |
 | 手机上的微信读书 App | 新设备第一次搜索常会触发人机验证（`-2041`），要在 App 里随便搜一下完成验证。没用过微信读书的，建议先在 App 里用微信登录一次 |
 | 网络 | 能访问微信读书和公众号文章页（`mp.weixin.qq.com`）；加 `--images` 下载图片时还要访问微信图片 CDN（`mmbiz.qpic.cn`） |
@@ -40,10 +40,10 @@
 
 **Windows 不想装 Node（或者没有管理员权限）**：下载文件名以 `-with-node-win-x64.zip` 结尾的发布包，例如 `wechat-mp-v0.1.6-with-node-win-x64.zip`。它的 `runtime\` 文件夹里带了 Node.js 官方发布的 `node.exe`，`wxmp.cmd` 会直接用它，解压就能用，本节其余内容都可以跳过。这个包约 35 MB，解压后约 90 MB，比普通包大的部分都是 Node。`runtime\README.md` 写着带的是哪个版本、从哪里下载、sha256 是多少。以后电脑上装了 Node，删掉 `runtime` 文件夹，wxmp 就改用系统里的 Node。macOS / Linux 没有这样的包。
 
-wxmp 只需要 Node.js 22.13 或更高（装 LTS 长期支持版即可），这是唯一要装的东西。先在终端里看看有没有、版本够不够：
+wxmp 只需要 Node.js 22.14 或更高（装 LTS 长期支持版即可），这是唯一要装的东西。先在终端里看看有没有、版本够不够：
 
 ```bash
-node --version     # 显示 v22.13.0 或更高就可以，跳过本节
+node --version     # 显示 v22.14.0 或更高就可以，跳过本节
 ```
 
 没有或版本太旧时，按系统选一种方式装：
@@ -52,7 +52,7 @@ node --version     # 显示 v22.13.0 或更高就可以，跳过本节
 |---|---|
 | Windows 10 / 11 | 在 PowerShell 里运行 `winget install OpenJS.NodeJS.LTS`；或者到 [nodejs.org 下载页](https://nodejs.org/zh-cn/download) 下载 Windows 安装包（选 LTS，`.msi`），双击后一路“下一步” |
 | macOS | 装了 [Homebrew](https://brew.sh) 的运行 `brew install node`；否则到 [nodejs.org 下载页](https://nodejs.org/zh-cn/download) 下载 macOS 安装包（选 LTS，`.pkg`），双击安装 |
-| Linux | 发行版自带的 `nodejs` 软件包常常低于 22.13，建议按 [nodejs.org 下载页](https://nodejs.org/zh-cn/download) 给出的命令先装 nvm，再运行 `nvm install --lts` |
+| Linux | 发行版自带的 `nodejs` 软件包常常低于 22.14，建议按 [nodejs.org 下载页](https://nodejs.org/zh-cn/download) 给出的命令先装 nvm，再运行 `nvm install --lts` |
 
 装完要**关掉终端重新打开一个**（新装的 `node` 在新终端里才找得到），再运行 `node --version` 确认。国内从 nodejs.org 下载慢时，可以从镜像 [npmmirror.com/mirrors/node](https://npmmirror.com/mirrors/node/) 下载同样的安装包：进入 LTS 版本号的目录，Windows 选文件名以 `-x64.msi` 结尾的，macOS 选 `.pkg`。
 
@@ -60,7 +60,7 @@ wxmp 只用 Node.js 本身，不用 npm 装任何包。还没装 Node 就运行 
 
 ## 安装
 
-1. **Node.js ≥ 22.13**：见上一节。版本不够时 wxmp 会直接提示。用随附 Node 的 Windows 包可以跳过这一步。
+1. **Node.js ≥ 22.14**：见上一节。低于 22.13 时 wxmp 会直接提示。用随附 Node 的 Windows 包可以跳过这一步。
 2. **放置 skill：** 把本仓库放到 AI 助手的 skills 目录，文件夹名用 `wechat-mp`，例如 Claude Code 是 `~/.claude/skills/wechat-mp`（没有 `skills` 文件夹的话 `git clone` 会自动建）：
 
    ```bash
