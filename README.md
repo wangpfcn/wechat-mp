@@ -38,7 +38,7 @@
 
 ## 安装 Node.js
 
-**Windows 不想装 Node（或者没有管理员权限）**：下载文件名以 `-with-node-win-x64.zip` 结尾的发布包，例如 `wechat-mp-v0.1.3-with-node-win-x64.zip`。它的 `runtime\` 文件夹里带了 Node.js 官方发布的 `node.exe`，`wxmp.cmd` 会直接用它，解压就能用，本节其余内容都可以跳过。这个包约 35 MB，解压后约 90 MB，比普通包大的部分都是 Node。`runtime\README.md` 写着带的是哪个版本、从哪里下载、sha256 是多少。以后电脑上装了 Node，删掉 `runtime` 文件夹，wxmp 就改用系统里的 Node。macOS / Linux 没有这样的包。
+**Windows 不想装 Node（或者没有管理员权限）**：下载文件名以 `-with-node-win-x64.zip` 结尾的发布包，例如 `wechat-mp-v0.1.5-with-node-win-x64.zip`。它的 `runtime\` 文件夹里带了 Node.js 官方发布的 `node.exe`，`wxmp.cmd` 会直接用它，解压就能用，本节其余内容都可以跳过。这个包约 35 MB，解压后约 90 MB，比普通包大的部分都是 Node。`runtime\README.md` 写着带的是哪个版本、从哪里下载、sha256 是多少。以后电脑上装了 Node，删掉 `runtime` 文件夹，wxmp 就改用系统里的 Node。macOS / Linux 没有这样的包。
 
 wxmp 只需要 Node.js 22.13 或更高（装 LTS 长期支持版即可），这是唯一要装的东西。先在终端里看看有没有、版本够不够：
 

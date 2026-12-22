@@ -14,7 +14,7 @@ import { jsContentFragment, fragmentToMarkdown, markdownTextLength, libraryBlobP
 import { markdownInfo } from "./lib/markdown.mjs";
 import { bj, bjIso, toBjIso, parseDate, safeName, ridTag, pad, clip, sleep } from "./lib/util.mjs";
 
-export const VERSION = "0.1.3";
+export const VERSION = "0.1.5";
 const SKILL_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 const HELP = `wxmp ${VERSION} — 公众号搜索 / 追踪 / 下载（经微信读书，只读）

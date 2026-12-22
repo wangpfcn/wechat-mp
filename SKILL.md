@@ -4,7 +4,7 @@ description: Use when 要搜索微信公众号或公众号文章、追踪一批�
 license: MIT
 compatibility: 只需要 Node.js ≥ 22.13（Windows 用随附便携 Node 的发布包时连 Node 也不用装），其余组件都随 skill 自带，复制过来就能用，不用安装任何东西；第一次使用由用户运行 wxmp login 用微信扫码登录微信读书；遇到人机验证时要用手机上的微信读书 App。不需要 API Key。Windows / macOS / Linux。
 metadata:
-  version: "0.1.3"
+  version: "0.1.5"
   author: "Pengfei Wang"
 ---
 
