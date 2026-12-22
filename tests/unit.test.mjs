@@ -190,6 +190,24 @@ test("errorFromStderr + isFatal classify real weread-omni error shapes", () => {
 
 test("parseJsonLoose tolerates log lines before the JSON", () => {
   assert.deepEqual(parseJsonLoose('Storing downloaded content in X\n{"a":1}'), { a: 1 });
+  assert.deepEqual(parseJsonLoose('[DEP0040] warning\n{"a":2}'), { a: 2 });
   assert.equal(parseJsonLoose("nope"), undefined);
   assert.equal(parseJsonLoose(""), undefined);
+});
+
+test("audit regressions: multiline stderr JSON, mixed bold tags, uppercase TH/SCRIPT, redact quote state, date bounds", async () => {
+  const multi = errorFromStderr('{\n  "error": "verify needed",\n  "errCode": -2041\n}\n[1]\n', 1);
+  assert.equal(multi.code, -2041);
+  assert.ok(isFatal(multi));
+  assert.equal(bj(Infinity), "");
+  assert.equal(toBjIso(Infinity), undefined);
+  assert.equal(clip("abcdef", 0), "");
+  const mixed = await fragmentToMarkdown('<div id="js_content"><p><b>甲</b><strong>乙</strong>丙</p><table><tr><TH>列1</TH><TH>列2</TH></tr><tr><td>1</td><td>2</td></tr></table></div>');
+  assert.equal(mixed.markdown.split("\n")[0], "**甲乙**丙");
+  assert.match(mixed.markdown, /\| 列1 \| 列2 \|/);
+  const upScript = '<SCRIPT>var x = \'<div id="js_content">\';</SCRIPT><div id="js_content"><SCRIPT>var y = "<div>";</SCRIPT><p>真</p></div><div>页脚</div>';
+  assert.equal(jsContentFragment(upScript), '<div id="js_content"><SCRIPT>var y = "<div>";</SCRIPT><p>真</p></div>');
+  const { redact } = await import("../scripts/vendor/weread-omni/redact.js");
+  const red = redact('{"accessToken":"secret1"} password: foo,bar');
+  assert.ok(!red.includes("secret1") && !red.includes("foo") && !red.includes("bar"), red);
 });

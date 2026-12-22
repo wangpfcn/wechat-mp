@@ -95,12 +95,12 @@ export function parseJsonLoose(text) {
   try {
     return JSON.parse(t);
   } catch {
-    const i = t.search(/[[{]/);
-    if (i >= 0) {
+    for (let i = 0; i < t.length; i++) {
+      if (t[i] !== "{" && t[i] !== "[") continue;
       try {
         return JSON.parse(t.slice(i));
       } catch {
-        /* fall through */
+        /* try next candidate */
       }
     }
   }
@@ -108,15 +108,28 @@ export function parseJsonLoose(text) {
 }
 
 const AUTH_TEXT = /no WeRead accounts are configured|weread-omni login|wxmp login|not logged in|log in again|unauthori[sz]ed|登录超时|登录失效|-2012/i;
+const isErrObj = (j) => j && typeof j === "object" && !Array.isArray(j) && (j.error !== undefined || j.errCode !== undefined || j.code !== undefined);
 
 /** Turn the CLI's stderr into a WereadError. */
 export function errorFromStderr(stderr, status) {
+  const raw = String(stderr || "");
   let err;
-  for (const line of String(stderr || "").split(/\r?\n/).reverse()) {
-    const j = parseJsonLoose(line);
-    if (j && typeof j === "object") {
-      err = j;
-      break;
+  const whole = parseJsonLoose(raw);
+  if (isErrObj(whole)) err = whole;
+  else {
+    for (const line of raw.split(/\r?\n/).reverse()) {
+      const j = parseJsonLoose(line);
+      if (isErrObj(j)) {
+        err = j;
+        break;
+      }
+    }
+    if (!err) {
+      const end = raw.lastIndexOf("}");
+      if (end > 0) {
+        const sub = parseJsonLoose(raw.slice(0, end + 1));
+        if (isErrObj(sub)) err = sub;
+      }
     }
   }
   // Without a JSON payload, keep only the first meaningful line (never a stack trace).
@@ -127,10 +140,11 @@ export function errorFromStderr(stderr, status) {
   const firstLine = lines.find((l) => /^[A-Za-z]*Error\b:?/.test(l)) ?? lines[0];
   const message = err?.error ?? (firstLine ? firstLine.slice(0, 200) : `微信读书接口异常退出（代码 ${status}）`);
   let code = err?.errCode ?? err?.code;
-  if (code === undefined) code = AUTH_TEXT.test(message) ? "AUTH" : "CLI";
+  const isPaidRoute = /getpaidinfo/.test(JSON.stringify(err ?? ""));
+  if (code === undefined) code = AUTH_TEXT.test(message) && !isPaidRoute ? "AUTH" : "CLI";
   // -2012 means "login timed out" everywhere except the paid-content route, where upstream notes it
   // is returned for healthy sessions too.
-  else if ((code === -2012 && !/getpaidinfo/.test(JSON.stringify(err))) || (typeof code === "string" && AUTH_TEXT.test(message) && !/^SOURCE_/.test(code))) code = "AUTH";
+  else if ((code === -2012 && !isPaidRoute) || (typeof code === "string" && AUTH_TEXT.test(message) && !/^SOURCE_/.test(code) && !isPaidRoute)) code = "AUTH";
   return new WereadError(code, message, err);
 }
 
@@ -148,6 +162,9 @@ export function runWeread(args, { timeoutMs = 90_000 } = {}) {
   if (r.error) {
     const timedOut = r.error.code === "ETIMEDOUT";
     throw new WereadError(timedOut ? "TIMEOUT" : "SPAWN", timedOut ? `微信读书接口超过 ${Math.round(timeoutMs / 1000)} 秒没有响应` : r.error.message);
+  }
+  if (r.signal) {
+    throw new WereadError("SPAWN", `微信读书接口被信号中断（${r.signal}）`);
   }
   if (r.status === 0) {
     const out = parseJsonLoose(r.stdout);

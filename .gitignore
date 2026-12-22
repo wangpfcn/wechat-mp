@@ -3,5 +3,7 @@ node_modules/
 *.db-wal
 *.db-shm
 wechat-mp-data/
+# the portable Node of the -with-node-win-x64 release package: package-release.mjs --with-node puts it in the zip
+runtime/
 # temporary worlds written by tests/fuzz-sync.mjs while it runs
 tests/fixtures/fuzz-*.json

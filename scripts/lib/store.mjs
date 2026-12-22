@@ -59,6 +59,10 @@ create table if not exists searches (
   page_start  integer not null default 0,
   next_idx    integer
 );
+create table if not exists meta (
+  key         text primary key,    -- sync_round: how far a sync of all accounts has got
+  value       text
+);
 `;
 
 export const nowIso = () => toBjIso();
@@ -96,15 +100,15 @@ export function openStore({ allowReadOnly = false } = {}) {
     db.exec("begin immediate");
     db.exec("rollback");
   } catch (e) {
+    try {
+      db?.close();
+    } catch {
+      /* ignore */
+    }
     if (/not a database|malformed|file is encrypted/i.test(e.message)) {
       throw new Error(`数据库文件损坏：${path}（${e.message}）。把它改名备份后重新运行，会建一个新库。`);
     }
     if (allowReadOnly && /readonly|read-only|EPERM|EACCES/i.test(`${e.code} ${e.message}`) && existsSync(path)) {
-      try {
-        db?.close();
-      } catch {
-        /* ignore */
-      }
       return new Store(new DatabaseSync(path, { readOnly: true, timeout: 15_000 }), true);
     }
     if (/readonly|read-only/i.test(e.message) || (/^(EACCES|EPERM)$/.test(e.code ?? "") && e.path === path)) {
@@ -147,6 +151,10 @@ class Store {
     this.readOnly = readOnly;
   }
 
+  close() {
+    this.db.close();
+  }
+
   upsertAccount({ accountId, name, intro, cover, keyword }) {
     const cur = this.getAccount(accountId);
     if (!cur) {
@@ -174,6 +182,25 @@ class Store {
     return this.db.prepare("select * from accounts where watch=1 order by name").all();
   }
 
+  /**
+   * The watched accounts in the order to ask WeRead about them: the longest not updated first, and
+   * those with many pages to read last, so that a refusal in the middle of them costs the others nothing.
+   */
+  watchedToSync() {
+    return this.db.prepare("select * from accounts where watch=1 order by pending_cutoff is not null, last_sync is null, last_sync, name").all();
+  }
+
+  /** A value kept from one run to the next. */
+  getMeta(key) {
+    const row = this.db.prepare("select value from meta where key=?").get(key);
+    return row && JSON.parse(row.value);
+  }
+
+  setMeta(key, value) {
+    if (value === undefined) this.db.prepare("delete from meta where key=?").run(key);
+    else this.db.prepare("insert or replace into meta(key,value) values(?,?)").run(key, JSON.stringify(value));
+  }
+
   touchSync(accountId) {
     this.db.prepare("update accounts set last_sync=? where account_id=?").run(nowIso(), accountId);
   }
@@ -181,8 +208,8 @@ class Store {
   /** Remember an unfinished scan: how far back it had to go and where to pick it up. */
   setPending(accountId, cutoff, offset) {
     this.db
-      .prepare("update accounts set pending_cutoff=min(coalesce(pending_cutoff, ?), ?), resume_offset=? where account_id=?")
-      .run(cutoff, cutoff, offset ?? 0, accountId);
+      .prepare("update accounts set pending_cutoff=case when ? is null then pending_cutoff else min(coalesce(pending_cutoff, ?), ?) end, resume_offset=? where account_id=?")
+      .run(cutoff ?? null, cutoff ?? null, cutoff ?? null, offset ?? 0, accountId);
   }
 
   clearPending(accountId) {
@@ -196,6 +223,12 @@ class Store {
 
   getArticle(reviewId) {
     return this.db.prepare("select * from articles where review_id=?").get(reviewId);
+  }
+
+  /** The article a short link belongs to: the last 22 characters of its ID are the link's token. */
+  articleByShortLink(shortUrl) {
+    const clean = String(shortUrl || "").replace(/[?#].*$/, "").replace(/\/+$/, "");
+    return this.db.prepare("select * from articles where substr(review_id, -23) = ?").get(`_${clean.split("/").at(-1).replaceAll("_", "~")}`);
   }
 
   /**

@@ -3,16 +3,19 @@ import { createHash } from "node:crypto";
 
 /** Epoch seconds → Beijing time "YYYY-MM-DD HH:mm" (or "YYYY-MM-DD" when withTime is false). */
 export function bj(ts, withTime = true) {
-  if (ts === undefined || ts === null || ts === "" || Number.isNaN(Number(ts))) return "";
-  const s = new Date((Number(ts) + 8 * 3600) * 1000).toISOString().replace("T", " ");
+  if (ts === undefined || ts === null || ts === "") return "";
+  const d = new Date((Number(ts) + 8 * 3600) * 1000);
+  if (Number.isNaN(d.getTime())) return "";
+  const s = d.toISOString().replace("T", " ");
   return withTime ? s.slice(0, 16) : s.slice(0, 10);
 }
 
 /** Any instant (ms, ISO string, or now) as Beijing-time ISO: 2026-11-07T07:49:47+08:00. */
 export function toBjIso(when = Date.now()) {
   const ms = typeof when === "number" ? when : Date.parse(when);
-  if (Number.isNaN(ms)) return undefined;
-  return new Date(ms + 8 * 3600_000).toISOString().slice(0, 19) + "+08:00";
+  const d = new Date(ms + 8 * 3600_000);
+  if (Number.isNaN(d.getTime())) return undefined;
+  return d.toISOString().slice(0, 19) + "+08:00";
 }
 
 /** ISO stamp (UTC or +08:00) shown as Beijing time "YYYY-MM-DD HH:mm". */
@@ -56,6 +59,7 @@ export function pad(s, n) {
 
 /** Collapse whitespace and cut to n characters with an ellipsis. */
 export function clip(s, n) {
+  if (n <= 0) return "";
   const chars = [...String(s ?? "").replace(/\s+/g, " ")];
   return chars.length > n ? chars.slice(0, n - 1).join("") + "…" : chars.join("");
 }

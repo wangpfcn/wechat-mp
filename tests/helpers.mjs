@@ -32,6 +32,7 @@ export function sandbox(extraEnv = {}) {
     WEREAD_CONFIG_DIR: join(dir, "weread-config"),
     WXMP_WEREAD_API: "http://127.0.0.1:9",
     WXMP_WEREAD_ARTICLE_ORIGIN: "http://127.0.0.1:9",
+    WXMP_MINUTE_MS: "20",
     NODE_NO_WARNINGS: "1",
     ...extraEnv,
   });
@@ -41,13 +42,16 @@ export function sandbox(extraEnv = {}) {
     if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(env[k])) throw new Error(`refusing to run: ${k} is not a local address`);
   }
 
-  /** Run wxmp asynchronously (the image server lives in this process, so no spawnSync). */
-  const run = (args, more = {}) =>
+  /** Run wxmp asynchronously (the image server lives in this process, so no spawnSync). `onOut` is given the output so far. */
+  const run = (args, more = {}, onOut = undefined) =>
     new Promise((res) => {
       const child = spawn(process.execPath, ["--no-warnings", WXMP, ...args], { env: { ...env, ...more }, windowsHide: true });
       let out = "";
       let err = "";
-      child.stdout.on("data", (d) => (out += d));
+      child.stdout.on("data", (d) => {
+        out += d;
+        onOut?.(out);
+      });
       child.stderr.on("data", (d) => (err += d));
       const timer = setTimeout(() => child.kill(), 180_000);
       child.on("close", (code) => {

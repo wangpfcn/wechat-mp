@@ -11,9 +11,23 @@ while [ -h "$SELF" ]; do
   esac
 done
 DIR=$(CDPATH= cd -P -- "$(dirname -- "$SELF")" && pwd)
-if ! command -v node >/dev/null 2>&1; then
+NODE=node
+WINDOWS=
+# Git Bash / MSYS on Windows: use the portable Node of the -with-node-win-x64 release package when it is there
+# (MSYS turns the script path below into a Windows path for it). Not under Cygwin, which does not.
+case $(uname -s 2>/dev/null) in
+  MINGW* | MSYS*)
+    WINDOWS=1
+    [ -f "$DIR/runtime/node.exe" ] && NODE=$DIR/runtime/node.exe
+    ;;
+esac
+if [ "$NODE" = node ] && ! command -v node >/dev/null 2>&1; then
   echo "wxmp 需要 Node.js 22.13 或更高，但这台电脑上找不到 node。" >&2
-  echo "安装方法见 README.md 的“安装 Node.js”一节：macOS 可以 brew install node，或到 https://nodejs.org 下载 LTS 安装包；Linux 发行版自带的往往太旧，用 nodejs.org 下载页给出的 nvm 命令安装（nvm install --lts）。装好后重新打开终端。" >&2
+  if [ -n "$WINDOWS" ]; then
+    echo "Windows 上可以改用随附 Node 的发布包（文件名以 -with-node-win-x64.zip 结尾），解压就能用；或者运行 winget install OpenJS.NodeJS.LTS 安装 Node，装好后重新打开终端。详见 README.md。" >&2
+  else
+    echo "安装方法见 README.md 的“安装 Node.js”一节：macOS 可以 brew install node，或到 https://nodejs.org 下载 LTS 安装包；Linux 发行版自带的往往太旧，用 nodejs.org 下载页给出的 nvm 命令安装（nvm install --lts）。装好后重新打开终端。" >&2
+  fi
   exit 1
 fi
-exec node --no-warnings "$DIR/scripts/wxmp.mjs" "$@"
+exec "$NODE" --no-warnings "$DIR/scripts/wxmp.mjs" "$@"

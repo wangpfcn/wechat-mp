@@ -25,7 +25,7 @@ export function jsContentFragment(html) {
   let tag;
   while ((m = startRe.exec(src))) {
     // Skip matches that sit inside a <script> block.
-    const before = src.slice(0, m.index);
+    const before = src.slice(0, m.index).toLowerCase();
     const lastOpen = before.lastIndexOf("<script");
     if (lastOpen >= 0 && lastOpen > before.lastIndexOf("</script")) continue;
     start = m.index;
@@ -38,7 +38,7 @@ export function jsContentFragment(html) {
   tagRe.lastIndex = start;
   let depth = 0;
   while ((m = tagRe.exec(src))) {
-    if (m[0].startsWith("<script")) continue;
+    if (/^<script\b/i.test(m[0])) continue;
     if (m[1] === "/") depth -= 1;
     else if (!m[0].endsWith("/>")) depth += 1;
     if (depth === 0) return src.slice(start, m.index + m[0].length);
@@ -145,7 +145,7 @@ export function normalizeTables(fragment) {
         };
         for (const c of cellsOf(row)) {
           skipCarried();
-          const kind = head || c[1] === "h" ? "th" : "td";
+          const kind = head || c[1].toLowerCase() === "h" ? "th" : "td";
           const span = num(c[2], "colspan");
           const rows2 = num(c[2], "rowspan");
           cellsOut.push(`<${kind}__x>${c[3]}</${kind}__x>`);
@@ -352,9 +352,9 @@ function dropEmptyInline(html) {
     cur = cur
       .replace(empty, "")
       .replace(/<(h[1-6])\b[^>]*>([\s\S]*?)<\/\1>/gi, dropBlankHeading)
-      // back-to-back bold (or italic) runs become one run
-      .replace(/<\/(strong|b)>(\s*)<(?:strong|b)\b[^>]*>/gi, "$2")
-      .replace(/<\/(em|i)>(\s*)<(?:em|i)\b[^>]*>/gi, "$2");
+      // back-to-back bold (or italic) runs of the same tag become one run
+      .replace(/<\/(strong|b)>(\s*)<\1\b[^>]*>/gi, "$2")
+      .replace(/<\/(em|i)>(\s*)<\1\b[^>]*>/gi, "$2");
   }
   return cur.replace(/<!\[CDATA\[|\]\]>/g, "");
 }

@@ -104,7 +104,11 @@ for (let i = articles.length - 1; i >= 0; i--) if (skip.has(articles[i].reviewId
 const holes = new Set(world.holes ?? []);
 const listSlots = articles.map((a) => ({ ...a, hole: holes.has(a.reviewId) }));
 for (let i = articles.length - 1; i >= 0; i--) if (holes.has(articles[i].reviewId)) articles.splice(i, 1);
-const byUrl = (u) => articles.find((a) => a.url && a.url.split("#")[0] === String(u).split("#")[0]);
+const byUrl = (u) => articles.find((a) => a.url && a.url.split("#")[0] === String(u).split("#")[0].replace(/&chksm=\w+$/, ""));
+const byShortLink = (u) => {
+  const token = /\/s\/([\w-]{22})$/.exec(u)?.[1].replaceAll("_", "~");
+  return token && articles.find((a) => a.reviewId.endsWith(`_${token}`));
+};
 
 // ── commands ──
 const [c1, c2, c3] = argv;
@@ -172,7 +176,7 @@ if (c1 === "public-accounts" && c2 === "resolve-article") {
 }
 
 if (c1 === "public-accounts" && c2 === "read-article") {
-  const a = byUrl(c3);
+  const a = byUrl(c3) ?? byShortLink(c3);
   if (!a) die({ error: "article source unavailable", code: "SOURCE_URL_INVALID", article: { diagnostics: [{ code: "SOURCE_URL_INVALID" }] } });
   if (a.readError) failure(a.readError);
   let html = readFileSync(join(htmlDir, a.html), "utf8").replace(/__PORT__/g, env.WXMP_MOCK_PORT || "9");
@@ -186,7 +190,8 @@ if (c1 === "public-accounts" && c2 === "read-article") {
     reviewId: a.reviewId,
     title: a.title,
     accountName: accounts.get(a.account)?.name,
-    sourceUrl: a.url,
+    sourceUrl: byShortLink(c3) ? c3 : a.url,
+    longUrl: byShortLink(c3) ? a.url : `${a.url}&chksm=ab12`, // signed when asked for by the long link
     publishedAt: new Date(a.pubTime * 1000).toISOString(),
     readAt: new Date().toISOString(),
     fetchedAt: new Date().toISOString(),

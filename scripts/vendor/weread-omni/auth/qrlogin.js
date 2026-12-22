@@ -40,7 +40,7 @@ export async function requestQr(fetchImpl = fetch, options = {}) {
     const timeoutMs = options.timeoutMs ?? 30_000;
     const profile = resolveProfile(options);
     const { response: ticketResponse, body: ticket } = await fetchJsonWithTimeout(fetchImpl, `${WEREAD}/wxticket?nonceStr=weread`, { headers: profile.versionHeaders }, options.signal, timeoutMs, "WeRead QR ticket");
-    if (!ticketResponse.ok || typeof ticket.signature !== "string" || ticket.timeStamp === undefined) {
+    if (!ticketResponse.ok || !ticket || typeof ticket !== "object" || typeof ticket.signature !== "string" || ticket.timeStamp === undefined) {
         throw new AuthError("WeRead QR ticket request failed");
     }
     const url = new URL("https://open.weixin.qq.com/connect/sdk/qrconnect");
@@ -52,8 +52,8 @@ export async function requestQr(fetchImpl = fetch, options = {}) {
         signature: ticket.signature,
     }).toString();
     const { response: qrResponse, body: qr } = await fetchJsonWithTimeout(fetchImpl, url, { headers: { "User-Agent": profile.versionHeaders["User-Agent"] ?? "" } }, options.signal, timeoutMs, "WeChat qrconnect");
-    if (!qrResponse.ok || qr.errcode !== 0 || typeof qr.uuid !== "string" || qr.uuid.length === 0) {
-        throw new AuthError(`WeChat qrconnect failed: ${String(qr.errcode ?? qrResponse.status)}`);
+    if (!qrResponse.ok || !qr || typeof qr !== "object" || qr.errcode !== 0 || typeof qr.uuid !== "string" || qr.uuid.length === 0) {
+        throw new AuthError(`WeChat qrconnect failed: ${String(qr?.errcode ?? qrResponse.status)}`);
     }
     return {
         uuid: qr.uuid,
@@ -106,7 +106,7 @@ export async function pollForCode(uuid, fetchImpl = fetch, options = {}) {
             }
             throw error;
         }
-        if (!response.ok)
+        if (!response.ok || !result || typeof result !== "object")
             throw new AuthError(`WeChat QR poll failed: HTTP ${response.status}`);
         const code = Number(result.wx_errcode);
         if (code === 405) {

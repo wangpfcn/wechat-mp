@@ -56,9 +56,12 @@ export function listAccounts(env = process.env) {
 export function selectAccount(env = process.env) {
   const all = listAccounts(env);
   if (!all.length) throw new AuthError("no WeRead accounts are configured; run wxmp login");
-  if (all.length === 1) return all[0];
   const wanted = env.WEREAD_ACCOUNT?.trim();
-  if (wanted && all.includes(wanted)) return wanted;
+  if (wanted) {
+    if (all.includes(wanted)) return wanted;
+    throw new AuthError(`WeRead account ${JSON.stringify(wanted)} is not configured (${all.join(", ")}); run wxmp login`);
+  }
+  if (all.length === 1) return all[0];
   const recorded = readJson(join(configRoot(env), "config.json"), "weread configuration")?.defaultAccount;
   if (typeof recorded === "string" && all.includes(recorded)) return recorded;
   throw new AuthError(`multiple WeRead accounts are configured (${all.join(", ")}); set WEREAD_ACCOUNT to the one to use`);

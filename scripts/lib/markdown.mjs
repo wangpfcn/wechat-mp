@@ -88,7 +88,8 @@ function load() {
     replacement: (content, node) => {
       const text = preText(node).replace(/^\n+|\n+$/g, "");
       if (!text.trim()) return "";
-      const fence = text.includes("```") ? "~~~" : "```";
+      const ticks = [...text.matchAll(/`+/g)].reduce((m, x) => Math.max(m, x[0].length), 0);
+      const fence = "`".repeat(Math.max(3, ticks + 1));
       return `\n\n${fence}\n${text}\n${fence}\n\n`;
     },
   });

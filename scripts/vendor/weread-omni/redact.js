@@ -275,24 +275,6 @@ export function redact(message) {
     let escaped = false;
     while (index < message.length) {
         const character = message[index];
-        if (stringQuote) {
-            // Track the escape without consuming it: an escaped quote is how a nested JSON document
-            // marks its own strings, and key detection below still has to see those bytes.
-            if (character === "\\")
-                escaped = !escaped;
-            else {
-                if (character === stringQuote && !escaped)
-                    stringQuote = "";
-                escaped = false;
-            }
-        }
-        else if (character === '"' || character === "'") {
-            stringQuote = character;
-        }
-        else if (character === "{" || character === "[")
-            braceDepth += 1;
-        else if (character === "}" || character === "]")
-            braceDepth = Math.max(0, braceDepth - 1);
         if (previous === "" || !isKeyChar(previous)) {
             let scheme = null;
             if (character === "B" || character === "b") {
@@ -359,6 +341,22 @@ export function redact(message) {
                 }
             }
         }
+        if (stringQuote) {
+            if (character === "\\")
+                escaped = !escaped;
+            else {
+                if (character === stringQuote && !escaped)
+                    stringQuote = "";
+                escaped = false;
+            }
+        }
+        else if (character === '"' || character === "'") {
+            stringQuote = character;
+        }
+        else if (character === "{" || character === "[")
+            braceDepth += 1;
+        else if (character === "}" || character === "]")
+            braceDepth = Math.max(0, braceDepth - 1);
         out.push(character);
         previous = character;
         index += 1;

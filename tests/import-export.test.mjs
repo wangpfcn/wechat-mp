@@ -203,3 +203,23 @@ test("importing an export folder exits 1 when one of its articles keeps the loca
     S.cleanup();
   }
 });
+
+test("export-directory import blocks path traversal outside the export folder", async () => {
+  const S = sandbox();
+  try {
+    const ex = join(S.dir, "export");
+    const outside = join(S.dir, "outside");
+    mkdirSync(ex, { recursive: true });
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, "article.md"), `# 外泄\n\n${"敏感正文。".repeat(60)}`);
+    writeFileSync(join(outside, "mp-info.json"), JSON.stringify({ title: "外泄", mp_name: "外部", time: 1790000000 }));
+    writeFileSync(join(outside, "metadata.json"), JSON.stringify({ accountId: "MP_WXS_1002", article: { reviewId: "MP_WXS_1002_esc0001", createTime: 1790000100 } }));
+    writeFileSync(join(ex, "manifest.json"), JSON.stringify({ version: 1, accountId: "MP_WXS_1002", createdAt: "2026-11-06T23:35:26.324Z", items: [{ accountId: "../../evil", reviewId: "MP_WXS_1002_esc0001", state: "complete", directory: "../outside" }] }));
+    const r = await S.run(["import", ex]);
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.out, /路径超出导出目录/);
+    assert.equal(S.q("select count(*) n from articles")[0].n, 0);
+  } finally {
+    S.cleanup();
+  }
+});

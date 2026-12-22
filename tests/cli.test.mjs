@@ -755,7 +755,9 @@ test("fetch says a link cut at its first & is incomplete, without asking WeRead"
     const r = await S.run(["fetch", "https://mp.weixin.qq.com/s?__biz=MTAwMQ==", ...DL]);
     assert.equal(r.code, 1, r.all);
     assert.match(r.out, /链接不完整/);
-    assert.match(r.out, /node scripts\/wxmp\.mjs fetch/);
+    const portable = process.execPath.toLowerCase() === join(ROOT, "runtime", "node.exe").toLowerCase();
+    const launcher = portable ? ".\\runtime\\node.exe scripts\\wxmp.mjs" : "node scripts/wxmp.mjs";
+    assert.ok(r.out.includes(launcher + " fetch"), r.out);
     assert.equal(S.calls().length, 0);
   } finally {
     S.cleanup();
