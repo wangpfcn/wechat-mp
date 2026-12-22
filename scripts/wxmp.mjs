@@ -1328,7 +1328,7 @@ const ROUND_HOURS = 6;
  */
 function syncRound(store, o) {
   const watched = store.watchedToSync();
-  const range = `${o.days ?? ""}/${o.since ?? ""}`;
+  const range = [o.days ?? "", o.since ?? "", o["resolve-links"] ? "links" : ""].join("/");
   const last = store.getMeta("sync_round");
   if (last?.range === range && Date.now() - Date.parse(last.at) < ROUND_HOURS * 3_600_000) {
     const accounts = watched.filter((a) => !last.done.includes(a.account_id));
@@ -1379,13 +1379,14 @@ async function cmdSync(store, args, o) {
       continue;
     }
     synced.push(acc.account_id);
-    if (round && r.complete) {
-      round.done.push(acc.account_id);
-      store.setMeta("sync_round", { at: round.at, range: round.range, done: round.done });
-    }
     if (o["resolve-links"]) {
       const rows = store.all("select * from articles where account_id=? and list_time>=? order by list_time desc", acc.account_id, r.cutoff);
       await resolveLinks(store, rows, Number(o.delay ?? ARTICLE_DELAY));
+    }
+    // Not before its long links are there too: a run cut short during those has to come back to it.
+    if (round && r.complete) {
+      round.done.push(acc.account_id);
+      store.setMeta("sync_round", { at: round.at, range: round.range, done: round.done });
     }
     const pagesText = r.pagesA ? `翻了 ${r.pagesA + r.pagesB} 页：顶部 ${r.pagesA} 页、补旧 ${r.pagesB} 页` : `翻了 ${r.pages} 页`;
     out(`${pad(accountLabel(store, acc.account_id, 16), 34)}新增 ${r.added} 篇（${pagesText}，截止 ${bj(r.cutoff, false)}）`);

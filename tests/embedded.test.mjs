@@ -637,6 +637,18 @@ test("a sync of all accounts that was cut short goes on with the ones it did not
     assert.deepEqual(next.ids, [c, d, a, b]);
     assert.doesNotMatch(next.out, /接着上次/);
 
+    // an account is finished when its long links are there too, not before
+    for (const [i, id] of [a, b, c, d].entries()) change("update accounts set last_sync=? where account_id=?", `2020-01-0${i + 1}T00:00:00+08:00`, id);
+    let during;
+    t.api.state.drop = (path) => {
+      if (/^\/s(\/|$)/.test(path)) during ??= one(t.S, "select value from meta where key='sync_round'")?.value ?? "nothing";
+      return false;
+    };
+    const links = ["--days", "2", "--resolve-links"];
+    assert.deepEqual((await sync(links, b)).ids, [a, b]);
+    assert.equal(during, "nothing");
+    assert.deepEqual((await sync(links)).ids, [b, c, d]);
+
     // a long list comes last, so that a refusal there costs the others nothing
     await sync(["--account", a, "--since", "2020-01-01", "--max-pages", "1"]);
     const long = await sync([], a);
