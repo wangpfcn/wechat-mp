@@ -37,7 +37,8 @@ export function writeLogin(configDir, credentials = {}) {
  *   fail                        { path, errCode, errMsg } answers that route with a business error
  *   refuse                      () => boolean: send every article request to the verification
  *   drop                        (path) => boolean: break the connection instead of answering
- *   paid                        the body /mp/getpaidinfo answers with (default: -2012, like the real route)
+ *   paid                        the body /mp/getpaidinfo answers with (default: HTTP 401 whatever the token,
+ *                               like the real route for an article that was not bought)
  *   pages                       per article ("sn" of its link): { html: fixture file } | { body: HTML of the
  *                               body container } (both with the page's own scripts, and as data for f=json) |
  *                               { ret: the code of the data form } | { text: the whole answer } | { redirect };
@@ -102,7 +103,9 @@ export async function fakeWeread() {
       if (state.rotate) state.refreshToken = `RT-${state.mints + 1}`;
       return send(res, 200, { vid: Number(state.vid), accessToken: state.accessToken, refreshToken: state.refreshToken });
     }
-    if (req.headers.accesstoken !== state.accessToken || req.headers.vid !== state.vid) return send(res, 200, { errCode: -2012, errMsg: "登录超时" });
+    const valid = req.headers.accesstoken === state.accessToken && req.headers.vid === state.vid;
+    if (url.pathname === "/mp/getpaidinfo" && !(valid && (state.paid || state.fail?.path === url.pathname))) return send(res, 401, { errcode: -2012, errlog: "", errmsg: "登录超时" });
+    if (!valid) return send(res, 200, { errCode: -2012, errMsg: "登录超时" });
     if (state.fail?.path === url.pathname) return send(res, 200, { errCode: state.fail.errCode, errMsg: state.fail.errMsg ?? "simulated" });
     if (url.pathname === "/shelf/sync") return send(res, 200, { books: [] });
     if (url.pathname === "/store/search") {
@@ -135,17 +138,24 @@ export async function fakeWeread() {
       const p = pushes.find((x, i) => !x.hole && (link === shortOf(i) || (link.includes(`sn=${x.sn}`) && new URL(link).searchParams.get("sn") === x.sn)));
       return send(res, 200, { reviewIds: p ? [{ url: link, reviewId: p.reviewId }] : [] });
     }
-    if (url.pathname === "/mp/getpaidinfo") return send(res, 200, state.paid ?? { errCode: -2012, errMsg: "登录超时" });
+    if (url.pathname === "/mp/getpaidinfo") return send(res, 200, state.paid);
     return send(res, 404, { errCode: -1, errMsg: "no such route" });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
   return {
-    url: `http://127.0.0.1:${server.address().port}`,
+    url: `http://127.0.0.1:${port}`,
     state,
     pushes,
     urlOf,
     /** Requests seen so far, optionally only those to one path. */
     seen: (path) => (path ? state.requests.filter((r) => r.path === path) : state.requests),
     close: () => new Promise((resolve) => server.close(resolve)),
+    /** The network goes down: nothing answers at this address any more until `up()`. */
+    down() {
+      server.close();
+      server.closeAllConnections();
+    },
+    up: () => new Promise((resolve) => server.listen(port, "127.0.0.1", resolve)),
   };
 }

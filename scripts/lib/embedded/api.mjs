@@ -74,16 +74,24 @@ export function openClient(env = process.env, { fetchImpl = fetch } = {}) {
 
     /**
      * The entitlement check for a paid article: an account that bought it gets the full HTML, any
-     * other gets a substitute link to the preview. This route answers -2012 for healthy sessions too,
-     * so that code is reported as an ordinary error here, not as a lost login.
+     * other gets a substitute link to the preview, or a refusal that looks like a lost login: -2012, or
+     * (seen on a real article) HTTP 401, and again 401 with a token renewed a moment before. Where the
+     * renewal works the login is fine, so both are reported as an ordinary error here. A renewal that
+     * fails is a lost login, as everywhere.
      */
     async paidContent(url) {
-      const r = await mobile.call("POST", "/mp/getpaidinfo", {
-        body: { urls: [url], need_content: true },
-        idempotent: true,
-        acceptArrayResponse: true,
-        treatExpiredSessionAsBusinessError: true,
-      });
+      let r;
+      try {
+        r = await mobile.call("POST", "/mp/getpaidinfo", {
+          body: { urls: [url], need_content: true },
+          idempotent: true,
+          acceptArrayResponse: true,
+          treatExpiredSessionAsBusinessError: true,
+        });
+      } catch (cause) {
+        if (!(cause instanceof AuthError && /rejected after token refresh/.test(cause.message))) throw cause;
+        throw new WeReadApiError(cause.message, { path: "/mp/getpaidinfo", status: 401, errCode: -2012, cause });
+      }
       const entries = Array.isArray(r.body) ? r.body : Array.isArray(r.body?.data) ? r.body.data : undefined;
       if (!entries?.length) throw new WeReadApiError("mobile /mp/getpaidinfo: no entry for the requested article", { path: "/mp/getpaidinfo", status: r.status });
       return entries[0];

@@ -4,6 +4,7 @@
 // container (#js_content) whether it is an article, a verification page or something else.
 import { createHash } from "node:crypto";
 import { einkDevice } from "../../vendor/weread-omni/device-ua.js";
+import { AuthError, TransportError } from "../../vendor/weread-omni/errors.js";
 import { dataInfo, metaContent, pageInfo } from "../page.mjs";
 
 // The page is close to a megabyte on the wire, which takes a while on a poor connection.
@@ -48,6 +49,8 @@ const BUSY_TEXT = /未知错误，请稍后再试|系统繁忙|系统错误/;
 const HAS_BODY = /\sid\s*=\s*["']?js_content["'\s>]/i;
 /** `payType` 2 marks protected content: the entitlement endpoint is asked before the public page. */
 const PAID_ARTICLE_PAY_TYPE = 2;
+/** What WeRead answers when the user has to do something first: a human verification, a pause. */
+const WANTS_USER = new Set([-2041, -2010]);
 
 /** A failure of the page download, with a code wxmp knows (SOURCE_...). */
 export class SourceFailure extends Error {
@@ -196,7 +199,10 @@ export async function readArticlePage(api, link, { payType, env = process.env, f
         }
       }
     } catch (cause) {
-      // The public page is still worth reading: it is what a reader without the purchase sees.
+      // A broken connection is no answer, nor is a verification, a pause or a login that WeRead wants
+      // first: the article may well have been bought, so it is not passed off as a preview.
+      if (cause instanceof AuthError || cause instanceof TransportError || WANTS_USER.has(cause?.errCode)) throw cause;
+      // Otherwise the public page is still worth reading: it is what a reader without the purchase sees.
       diagnostics.push({ code: "PAID_LOOKUP_FAILED", message: `paid article lookup failed: ${cause?.message ?? cause}` });
     }
   }
