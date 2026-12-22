@@ -9,6 +9,14 @@
 - **不漏文**：微信读书的文章列表按群发分页，一次群发可能有好几篇；本工具按群发次数翻页，研报号这类一次发多篇的号多页同步也不会漏。
 - **防风控节奏**：请求之间自动放慢，遇到微信读书的人机验证、限流或微信的验证页会立刻停下，不会重试。
 
+## 每篇文章的长链接和短链接
+
+交付文章时同时给出长链接和短链接。Markdown 的 `source` 优先保留完整原文地址，`source_short` 为短链接。CSV 的“原文链接”列是长链接，“短链接”列是短链接。历史文章直接重新导出即可，旧 Markdown 可用 `refix` 从已保存的原文重新提取。
+
+要交付双链接，使用 `search article 关键词 --resolve-links`、`sync --resolve-links`、`list --resolve-links` 或 `export --resolve-links`。长链接缺失时每篇多请求一次文章信息，已入库文章会缓存结果。只需离线查询时省略该选项，list 和 export 不联网。下载、按链接抓取和导入正文共用相同的链接规则。
+
+短链接由标准文章 ID 还原。长链接保留微信返回的完整查询参数。仅有短链接且查不到文章信息时，长链接列留空，source 保留可用地址。非标准 ID 无法还原短链接时，短链接列留空。
+
 ## 需要什么
 
 | 必需 | 说明 |
@@ -24,7 +32,7 @@
 
 ## 安装 Node.js
 
-**Windows 不想装 Node（或者没有管理员权限）**：下载文件名以 `-with-node-win-x64.zip` 结尾的发布包，例如 `wechat-mp-v0.1.1-with-node-win-x64.zip`。它的 `runtime\` 文件夹里带了 Node.js 官方发布的 `node.exe`，`wxmp.cmd` 会直接用它，解压就能用，本节其余内容都可以跳过。这个包约 35 MB，解压后约 90 MB，比普通包大的部分都是 Node。`runtime\README.md` 写着带的是哪个版本、从哪里下载、sha256 是多少。以后电脑上装了 Node，删掉 `runtime` 文件夹，wxmp 就改用系统里的 Node。macOS / Linux 没有这样的包。
+**Windows 不想装 Node（或者没有管理员权限）**：下载文件名以 `-with-node-win-x64.zip` 结尾的发布包，例如 `wechat-mp-v0.1.2-with-node-win-x64.zip`。它的 `runtime\` 文件夹里带了 Node.js 官方发布的 `node.exe`，`wxmp.cmd` 会直接用它，解压就能用，本节其余内容都可以跳过。这个包约 35 MB，解压后约 90 MB，比普通包大的部分都是 Node。`runtime\README.md` 写着带的是哪个版本、从哪里下载、sha256 是多少。以后电脑上装了 Node，删掉 `runtime` 文件夹，wxmp 就改用系统里的 Node。macOS / Linux 没有这样的包。
 
 wxmp 只需要 Node.js 22.13 或更高（装 LTS 长期支持版即可），这是唯一要装的东西。先在终端里看看有没有、版本够不够：
 

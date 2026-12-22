@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // wxmp — search, track and download WeChat Official Account articles through WeRead (read-only).
 // Usage: node wxmp.mjs <command> [...]   (run `node wxmp.mjs help`)
+import { articleLinks } from "./lib/links.mjs";
 import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, statSync, readdirSync, rmSync, renameSync, copyFileSync, openSync, writeSync, closeSync } from "node:fs";
@@ -13,7 +14,7 @@ import { jsContentFragment, fragmentToMarkdown, markdownTextLength, libraryBlobP
 import { markdownInfo } from "./lib/markdown.mjs";
 import { bj, bjIso, toBjIso, parseDate, safeName, ridTag, pad, clip, sleep } from "./lib/util.mjs";
 
-export const VERSION = "0.1.1";
+export const VERSION = "0.1.2";
 const SKILL_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 const HELP = `wxmp ${VERSION} — 公众号搜索 / 追踪 / 下载（经微信读书，只读）
@@ -23,6 +24,7 @@ const HELP = `wxmp ${VERSION} — 公众号搜索 / 追踪 / 下载（经微信�
   doctor                                          检查环境：Node、微信读书登录、正文转换、数据目录
   search account <关键词> [--refresh] [--top N] [--max-idx N]
                                                   搜公众号（30 天内同词第一页走缓存）
+  --resolve-links  搜文章、sync、list、export 时联网补齐长链接，每篇缺失的文章多一次请求
   search article <关键词> [--max-idx N] [--top N] 搜文章（返回标题、摘要，无发布时间）
   watch add <号ID|文章链接> [--name 名称]          加入关注（本地，不在微信读书订阅）
   watch rm <号ID> | watch ls
@@ -325,6 +327,7 @@ async function materialize(store, row, opts) {
   } else if (images > 0) {
     markdown = linkExistingImages(markdown, join(dir, "assets"), prefix);
   }
+  const { longUrl, shortUrl } = articleLinks(row.review_id, opts.docUrl, row.doc_url);
   const front = [
     "---",
     `title: ${JSON.stringify(title)}`,
@@ -332,7 +335,8 @@ async function materialize(store, row, opts) {
     `account_id: ${accountId}`,
     `review_id: ${row.review_id}`,
     `published: ${pubTime ? bj(pubTime) + " (北京时间)" : "未知"}`,
-    `source: ${opts.docUrl || row.doc_url || ""}`,
+    `source: ${longUrl || opts.docUrl || row.doc_url || shortUrl}`,
+    `source_short: ${shortUrl}`,
     `fetched: ${bjIso(fetchedAt)} (北京时间)`,
     `status: ${status}`,
     ...(notes.length ? [`note: ${JSON.stringify(notes.join("；"))}`] : []),
@@ -413,7 +417,7 @@ async function materialize(store, row, opts) {
       rawPath: relPath(rawPath),
       sha256: opts.sha256 ?? row.source_sha256 ?? undefined,
       pubTime,
-      docUrl: opts.docUrl,
+      docUrl: longUrl || opts.docUrl,
       title: opts.title,
       payType: opts.payType,
       fetchedAt,
@@ -487,7 +491,7 @@ async function downloadOne(store, row, { images, gapMs = 1500, force = false }) 
   let pubTime = row.pub_time;
   let accName;
   let fresh = {}; // title and pay type for an article with a good copy: saved only with an accepted download
-  if (!docUrl || !pubTime) {
+  if (!docUrl || !pubTime || /^https?:\/\/mp\.weixin\.qq\.com\/s\//.test(docUrl)) {
     let rv;
     try {
       rv = runWeread(["review", "single", row.review_id]);
@@ -539,7 +543,7 @@ async function downloadOne(store, row, { images, gapMs = 1500, force = false }) 
     toolMd: typeof j.markdown === "string" ? j.markdown : undefined,
     sha256: j.sourceSha256,
     pubTime: Number.isFinite(published) ? Math.floor(published / 1000) : pubTime,
-    docUrl: j.sourceUrl || docUrl,
+    docUrl: articleLinks(row.review_id, docUrl, j.sourceUrl).longUrl || j.sourceUrl || docUrl,
     title: fresh.title,
     payType: fresh.payType,
     accName: j.accountName || accName,
@@ -599,6 +603,7 @@ async function downloadMany(store, rows, { images, limit, delay, force = false, 
     // Only the pictures are retried this way (from the stored page): no request to WeRead.
     if (imgFailed && !r.kept) line += `  补图片：refix ${row.review_id} --images`;
     out(`[${i + 1}/${todo.length}] ${line}`);
+    showLinks(store.getArticle(row.review_id) ?? row);
     // Three unexplained errors (whatever their codes) with nothing going through in between mean
     // the WeRead client itself is not working.
     const through = !r.failure && r.status !== "failed";
@@ -628,9 +633,39 @@ function printAccounts(store, ids, top) {
   }
 }
 
+function showLinks(row) {
+  const { longUrl, shortUrl } = articleLinks(row.review_id, row.doc_url);
+  out("  长链接 " + (longUrl || "暂缺") + "\n  短链接 " + (shortUrl || "暂缺"));
+}
+
+// Keep offline commands offline unless the caller requests missing metadata.
+async function resolveLinks(store, rows) {
+  const lookup = async id => runWeread(["review", "single", id]);
+  let requested = 0;
+  for (const row of rows) {
+    if (articleLinks(row.review_id, row.doc_url).longUrl) continue;
+    if (requested++) await sleep(1500);
+    const rv = await lookup(row.review_id).catch(e => {
+      if (!(e instanceof WereadError) || isFatal(e)) throw e;
+      out(row.review_id + " 未取得长链接：" + articleError(e));
+    });
+    const url = rv?.review?.mpInfo?.doc_url;
+    if (!articleLinks(row.review_id, url).longUrl) {
+      if (rv) out(row.review_id + " 微信读书未返回完整长链接");
+      continue;
+    }
+    row.doc_url = url;
+    // Search-only hits must not enter the tracked library.
+    if (!store.readOnly && (row.list_time || row.pub_time || row.status !== "new")) {
+      store.db.prepare("update articles set doc_url=? where review_id=?").run(url, row.review_id);
+    }
+  }
+}
+
 async function cmdSearch(store, [kind, ...rest], o) {
   const keyword = rest.join(" ").trim();
   if (!keyword || !["account", "article"].includes(kind)) throw new UsageError("用法：search account|article <关键词>");
+  if (kind === "account" && o["resolve-links"]) throw new UsageError("搜公众号不支持 --resolve-links");
   if (kind === "article" && o.refresh) throw new UsageError("search article 不支持 --refresh（文章搜索每次都联网，没有缓存）");
   const top = Number(o.top ?? 10);
   const maxIdx = Number(o["max-idx"] ?? 0);
@@ -673,9 +708,12 @@ async function cmdSearch(store, [kind, ...rest], o) {
   out(`共 ${r.totalCount ?? ids.length} 个结果${shown < ids.length ? `，这里显示前 ${shown} 个（--top 可调）` : ""}${nextIdx != null ? `（还有更多：--max-idx ${nextIdx}）` : ""}`);
   if (scope === 2) printAccounts(store, ids, top);
   else {
-    for (const rid of ids.slice(0, top)) {
-      const a = store.getArticle(rid);
+    const shownRows = ids.slice(0, top).map(id => store.getArticle(id));
+    if (o["resolve-links"]) await resolveLinks(store, shownRows);
+    for (const a of shownRows) {
+      const rid = a.review_id;
       out(`${pad(accountLabel(store, a.account_id, 10), 22)}${clip(a.title, 44)}\n${" ".repeat(22)}${rid}${a.abstract ? `\n${" ".repeat(22)}摘要：${clip(a.abstract, 60)}` : ""}`);
+      showLinks(a);
     }
   }
 }
@@ -780,7 +818,7 @@ async function syncAccount(store, account, o) {
       pushTimes.add(t);
       oldest = Math.min(oldest, t);
       if (t < cutoff) continue;
-      const isNew = store.upsertArticle({ reviewId: a.reviewId, accountId: id, title: a.mpInfo?.title, listTime: t, payType: a.mpInfo?.payType });
+      const isNew = store.upsertArticle({ reviewId: a.reviewId, accountId: id, title: a.mpInfo?.title, listTime: t, docUrl: a.mpInfo?.doc_url, payType: a.mpInfo?.payType });
       if (isNew) newHere += 1;
       if (isFirst) firstNew = isNew;
     }
@@ -940,6 +978,10 @@ async function cmdSync(store, args, o) {
       continue;
     }
     synced.push(acc.account_id);
+    if (o["resolve-links"]) {
+      const rows = store.all("select * from articles where account_id=? and list_time>=? order by list_time desc", acc.account_id, r.cutoff);
+      await resolveLinks(store, rows);
+    }
     const pagesText = r.pagesA ? `翻了 ${r.pagesA + r.pagesB} 页：顶部 ${r.pagesA} 页、补旧 ${r.pagesB} 页` : `翻了 ${r.pages} 页`;
     out(`${pad(accountLabel(store, acc.account_id, 16), 34)}新增 ${r.added} 篇（${pagesText}，截止 ${bj(r.cutoff, false)}）`);
     if (r.emptyList && !store.all("select 1 from articles where account_id=? limit 1", acc.account_id).length) {
@@ -1052,8 +1094,10 @@ async function cmdFetch(store, urls, o) {
       store.upsertAccount({ accountId });
       // An article with a good local copy keeps its stored link unless the download is accepted
       // (materialize saves the link then); the link given here is used for this download either way.
-      store.upsertArticle(hasGoodCopy(store.getArticle(reviewId)) ? { reviewId, accountId } : { reviewId, accountId, docUrl: url });
-      rows.push({ ...store.getArticle(reviewId), doc_url: url });
+      const existing = store.getArticle(reviewId);
+      const docUrl = articleLinks(reviewId, url, existing?.doc_url).longUrl || url;
+      store.upsertArticle(hasGoodCopy(existing) ? { reviewId, accountId } : { reviewId, accountId, docUrl });
+      rows.push({ ...store.getArticle(reviewId), doc_url: docUrl });
     }
   } catch (e) {
     // Stopped while resolving the links: the ones resolved so far are recorded but not downloaded.
@@ -1107,6 +1151,7 @@ async function cmdRefix(store, args, o) {
     n += 1;
     if (r.notes?.some((x) => /张图下载失败/.test(x))) imgFailed += 1;
     out(`${pad(r.status, 9)}${clip(row.title, 44)}  正文 ${r.bodyChars} 字  图 ${r.images}${r.imageNote ? `（${r.imageNote}）` : ""}${r.notes?.length ? `  ${clip(r.notes.join("；"), 40)}` : ""}`);
+    showLinks(row);
   }
   out(
     `重新提取 ${n} 篇${kept ? `，保留旧版 ${kept} 篇（新结果不如已有版本；确实要覆盖加 --force）` : ""}${noSource ? `，${noSource} 篇没有可用的原始页面` : ""}${imgFailed ? `，${imgFailed} 篇有图片没下载成功（保留了原链接，稍后再运行一次同样的 refix 即可只补这些图片）` : ""}。`,
@@ -1234,7 +1279,7 @@ async function importOne(store, p, force = false) {
       store.upsertAccount({ accountId: j.accountId });
       for (const a of j.articles) {
         if (!isObj(a) || typeof a.reviewId !== "string") continue;
-        if (store.upsertArticle({ reviewId: a.reviewId, accountId: j.accountId, title: a.mpInfo?.title, listTime: a.createTime, payType: a.mpInfo?.payType })) added += 1;
+        if (store.upsertArticle({ reviewId: a.reviewId, accountId: j.accountId, title: a.mpInfo?.title, listTime: a.createTime, docUrl: a.mpInfo?.doc_url, payType: a.mpInfo?.payType })) added += 1;
       }
       out(`${basename(p)}：${j.accountId} 文章列表 ${j.articles.length} 条，新增 ${added}`);
     } else if (isObj(j.review?.mpInfo) && typeof j.reviewId === "string") {
@@ -1298,12 +1343,14 @@ function csvCell(v) {
 async function cmdExport(store, args, o) {
   if (args.length) throw new UsageError(`多余的参数：${args.join(" ")}`);
   const rows = selectRows(store, o, "new,ok,fixed,short,partial,failed");
-  const header = ["公众号", "发布时间(北京)", "收录时间(北京)", "抓取时间(北京)", "标题", "状态", "正文字数", "图片数", "本地文件", "原文链接", "摘要", "reviewId", "说明"];
+  if (o["resolve-links"]) await resolveLinks(store, rows);
+  const header = ["公众号", "发布时间(北京)", "收录时间(北京)", "抓取时间(北京)", "标题", "状态", "正文字数", "图片数", "本地文件", "原文链接", "短链接", "摘要", "reviewId", "说明"];
   const lines = [header.map(csvCell).join(",")];
   for (const r of rows) {
+    const { longUrl, shortUrl } = articleLinks(r.review_id, r.doc_url);
     const local = r.md_path ? relPath(r.md_path) : "";
     lines.push(
-      [accountName(store, r.account_id), bj(r.pub_time), bj(r.list_time), bjIso(r.fetched_at), r.title, r.status, r.body_chars, r.images, local, r.doc_url, r.abstract, r.review_id, r.error]
+      [accountName(store, r.account_id), bj(r.pub_time), bj(r.list_time), bjIso(r.fetched_at), r.title, r.status, r.body_chars, r.images, local, longUrl, shortUrl, r.abstract, r.review_id, r.error]
         .map(csvCell)
         .join(","),
     );
@@ -1338,10 +1385,12 @@ async function cmdList(store, args, o) {
   }
   const rows = store.all(`select * from articles where ${where.join(" and ")} order by ${ARTICLE_TIME} desc limit ?`, ...params, top);
   if (!rows.length) return out("没有符合条件的文章。");
+  if (o["resolve-links"]) await resolveLinks(store, rows);
   out(`${pad("时间(北京)", 18)}${pad("状态", 8)}${pad("公众号", 20)}标题`);
   for (const r of rows) {
     const why = r.status === "failed" && r.error ? `  ← ${clip(r.error, 40)}` : "";
     out(`${pad(bj(r.list_time ?? r.pub_time), 18)}${pad(r.status, 8)}${pad(accountLabel(store, r.account_id, 8), 20)}${clip(r.title, 48)}${why}`);
+    showLinks(r);
   }
   out("（时间：收录时间；没有收录时间的用发布时间）");
 }
@@ -1457,6 +1506,7 @@ async function cmdDoctor() {
 
 // ───────────────────────── arguments ─────────────────────────
 const OPTIONS = {
+  "resolve-links": { type: "boolean" },
   refresh: { type: "boolean" },
   top: { type: "string" },
   "max-idx": { type: "string" },
@@ -1481,13 +1531,13 @@ const OPTIONS = {
 const ALLOWED = {
   doctor: [],
   login: [],
-  search: ["refresh", "top", "max-idx"],
+  search: ["resolve-links", "refresh", "top", "max-idx"],
   watch: ["name"],
-  sync: ["account", "days", "since", "max-pages", "download", "images", "limit", "delay", "page-delay", "force"],
+  sync: ["resolve-links", "account", "days", "since", "max-pages", "download", "images", "limit", "delay", "page-delay", "force"],
   download: ["account", "review", "status", "since", "limit", "images", "delay", "force"],
   fetch: ["images", "delay", "force"],
-  list: ["account", "top", "status", "since"],
-  export: ["account", "since", "status", "out"],
+  list: ["resolve-links", "account", "top", "status", "since"],
+  export: ["resolve-links", "account", "since", "status", "out"],
   status: ["account"],
   refix: ["account", "review", "images", "force"],
   import: ["force"],
@@ -1671,7 +1721,7 @@ async function main() {
   }
   const store = openStore({ allowReadOnly: READ_ONLY_OK.has(cmd) });
   if (o.account) o.account = resolveAccount(store, o.account);
-  if (LOCKED.has(cmd)) acquireLock([cmd, ...args].join(" "));
+  if (LOCKED.has(cmd) || o["resolve-links"]) acquireLock([cmd, ...args].join(" "));
   await commands[cmd](store, args, o);
 }
 
